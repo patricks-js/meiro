@@ -52,16 +52,17 @@ var settingsRows = []settingsRow{
 	{key: "lastfm", search: "last.fm scrobbling music service", card: (*app).lastFMCard},
 
 	{key: "h-look", heading: "Appearance and sound"},
-	{key: "appearance", search: "theme appearance system light dark colour color colours colors violet indigo blue sky teal green lime amber orange red rose orchid hue palette tonal spot vibrant expressive neutral monochrome artwork dynamic matugen source", card: (*app).appearanceCard},
+	{key: "appearance", search: "theme appearance system light dark colour color colours colors violet indigo blue sky teal green lime amber orange red rose orchid hue palette tonal spot vibrant expressive neutral monochrome artwork dynamic matugen source wavy progress wave flat bar", card: (*app).appearanceCard},
 	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser volume", card: (*app).soundCard},
 
 	{key: "h-playback", heading: "Playback"},
 	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated", card: (*app).playbackCard},
 	{key: "crossfade", search: "crossfade fade transition gap between tracks songs seconds", card: (*app).crossfadeCard},
+	{key: "blocked", search: "block blocked artists hide skip mute unblock songs", card: (*app).blockedArtistsCard},
 	{key: "ai", search: "ai artificial intelligence generated exclude skip filter songs", card: (*app).aiFilterCard},
 
 	{key: "h-system", heading: "System"},
-	{key: "desktop", search: "desktop linux notifications discord rich presence activity status tray icon wordmark o mark low key subtle notch macbook lyrics", card: (*app).desktopCard},
+	{key: "desktop", search: "desktop linux notifications mcp ai agent control discord rich presence activity status tray icon wordmark o mark low key subtle notch macbook lyrics", card: (*app).desktopCard},
 	{key: "keyboard", search: "keyboard shortcuts keys", card: (*app).keyboardCard},
 
 	{key: "h-data", heading: "Storage and privacy"},
@@ -271,6 +272,17 @@ func (a *app) appearanceCard(c *ui.Context) {
 				})
 			})
 		}
+
+		// The bar that shows the position in a track: a wave that travels, or
+		// a flat line for those who would rather it kept still.
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			settingLabel(c, "Wavy progress bar", "Draw the position slider as a wave that moves while music plays. Turn it off for a flat bar.").Grow(1)
+			on := a.settings.WavyProgress
+			if m3.Switch(c, &on, "Use wavy progress bar").Changed() {
+				a.settings.WavyProgress = on
+				a.saveSettings()
+			}
+		})
 
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 			settingLabel(c, "Zoom", "Make everything larger or smaller.").Grow(1)
@@ -690,6 +702,7 @@ func (a *app) desktopCard(c *ui.Context) {
 					a.settings.GlobalShortcut = on
 					a.syncShortcut()
 				})
+			a.mcpSetting(c)
 			a.desktopSwitch(c, "Discord Rich Presence", "Share the track, artist, cover and elapsed time while music plays. The status clears when playback pauses or stops.",
 				a.settings.DiscordPresence, func(on bool) {
 					a.settings.DiscordPresence = on

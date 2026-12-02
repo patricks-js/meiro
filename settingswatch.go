@@ -168,6 +168,9 @@ func (a *app) reloadSettings(data []byte) {
 
 func (a *app) applyReloadedSettings(previous settings.Settings) {
 	s := &a.settings
+	if s.MCPControl != previous.MCPControl {
+		a.syncMCP()
+	}
 	if s.Volume != previous.Volume || s.LogVolume != previous.LogVolume {
 		a.volume = s.Volume
 		if a.volume > 0 {
@@ -212,7 +215,10 @@ func (a *app) applyReloadedSettings(previous settings.Settings) {
 			a.run(func() { cache.SetLimit(s.CacheSongs) })
 		}
 	}
-	if s.ExcludeAIGenerated != previous.ExcludeAIGenerated {
+	switch {
+	case !slices.Equal(s.BlockedArtists, previous.BlockedArtists):
+		a.blockedArtistsChanged()
+	case s.ExcludeAIGenerated != previous.ExcludeAIGenerated:
 		a.applyAIFilterChange()
 	}
 }

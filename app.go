@@ -13,13 +13,12 @@ import (
 
 	"github.com/elianiva/meiro/internal/artwork"
 	"github.com/elianiva/meiro/internal/audio"
-	"github.com/elianiva/meiro/internal/betterlyrics"
 	"github.com/elianiva/meiro/internal/cookies"
 	"github.com/elianiva/meiro/internal/discordrpc"
 	"github.com/elianiva/meiro/internal/history"
-	"github.com/elianiva/meiro/internal/lrclib"
 	"github.com/elianiva/meiro/internal/lru"
 	"github.com/elianiva/meiro/internal/lyrics"
+	"github.com/elianiva/meiro/internal/mcpcontrol"
 	"github.com/elianiva/meiro/internal/posthog"
 	"github.com/elianiva/meiro/internal/proc"
 	"github.com/elianiva/meiro/internal/report"
@@ -33,6 +32,16 @@ import (
 )
 
 type app struct {
+	mcp                                  *mcpcontrol.Server
+	mcpSearch, mcpAdd, mcpPlayback       mcpcontrol.Limiter
+	mcpLocal, mcpRatings, mcpCollections mcpcontrol.Limiter
+	mcpSearchCache                       *lru.Cache[string, youtube.MusicItem]
+	mcpError                             string
+	mcpAdvanced                          bool
+	mcpLastTool                          string
+	mcpLastAt                            time.Time
+	mcpLastFailed                        bool
+
 	desktop      *desktop
 	router       *ui.Router
 	player       *player.Player
@@ -119,12 +128,15 @@ type app struct {
 	notch      notchState
 
 	historyPath         string
+	blockedVersion      uint64 // counts blocked-artist changes, so the rows are built again
 	history             []history.Entry
+	historyRev          int // changes whenever the plays or the account history do
 	historyLoaded       bool
 	historyLoading      bool
 	historyDiscard      bool
 	confirmClearHistory bool
 	historyWriter       history.Writer
+	historyRemote       remoteHistoryState
 	statsRangeDays      int
 	stats               statsMemo
 
@@ -150,9 +162,9 @@ type app struct {
 	eqApplied  [player.EQBandCount]float64
 	eqDebounce task
 
-	betterLyrics func(ctx context.Context, q betterlyrics.Query) ([]lyrics.Line, error)
-	lyricsSource lyricsSource
-	collectInfo  func(ctx context.Context, app string) report.Info
+	lyricsSource   lyrics.Source
+	lyricsPrefetch task
+	collectInfo    func(ctx context.Context, app string) report.Info
 
 	stop         chan struct{}
 	stopOnce     sync.Once
@@ -209,8 +221,6 @@ func newApp() *app {
 		return youtube.NewClient(youtube.Options{CookieAuth: auth})
 	}, cookies.Sources)
 	a.thumbs = artwork.New(&http.Client{Timeout: 30 * time.Second}, a.refresh)
-	a.betterLyrics = new(betterlyrics.Client).Get
-	a.lyricsSource = new(lrclib.Client).Get
 	a.collectInfo = report.Collect
 	return a
 }

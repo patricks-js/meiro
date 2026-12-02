@@ -22,6 +22,7 @@ import (
 )
 
 type Settings struct {
+	MCPControl         bool              `json:"mcpControl,omitempty"`
 	Seed               string            `json:"seed"`
 	Mode               string            `json:"mode"`
 	Style              int               `json:"style"`
@@ -36,6 +37,7 @@ type Settings struct {
 	AccountAudio       bool              `json:"accountAudio,omitempty"`
 	PremiumOffered     bool              `json:"premiumOffered,omitempty"`
 	ExcludeAIGenerated bool              `json:"excludeAIGenerated,omitempty"`
+	BlockedArtists     []BlockedArtist   `json:"blockedArtists,omitempty"`
 	NormalizeLoudness  bool              `json:"normalizeLoudness"`
 	CacheSongs         int               `json:"cacheSongs"`
 	CacheDirectory     string            `json:"cacheDirectory,omitempty"`
@@ -53,6 +55,7 @@ type Settings struct {
 	DiscordPresence    bool              `json:"discordPresence,omitempty"`
 	CloseToTray        *bool             `json:"closeToTray,omitempty"`
 	OpenAtLogin        bool              `json:"openAtLogin"`
+	WavyProgress       bool              `json:"wavyProgress"` // off draws a flat progress bar
 	LastFMUser         string            `json:"lastfmUser,omitempty"`
 	LastFMPaused       bool              `json:"lastfmPaused,omitempty"`
 	Shortcuts          map[string]string `json:"shortcuts,omitempty"`
@@ -68,6 +71,18 @@ type Settings struct {
 	CrashReports       bool              `json:"crashReports,omitempty"`
 }
 
+// BlockedArtist is an artist whose songs Meiro does not play. The name is only
+// for showing the list; the ID is what a song is matched against.
+type BlockedArtist struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
+// ArtistBlocked reports whether the artist with this channel ID is blocked.
+func (s *Settings) ArtistBlocked(id string) bool {
+	return id != "" && slices.ContainsFunc(s.BlockedArtists, func(b BlockedArtist) bool { return b.ID == id })
+}
+
 type TrayMark string
 
 const (
@@ -78,7 +93,7 @@ const (
 func Defaults() Settings {
 	return Settings{
 		Seed: "#6750a4", Mode: "system", Volume: 70, AutoPlay: true, CacheSongs: audio.DefaultLimit, NotifyTrack: runtime.GOOS != "darwin", ShowTray: runtime.GOOS != "darwin", TrayMark: TrayMarkWordmark,
-		Zoom: DefaultZoom, ShowNotch: true, CrossfadeSeconds: DefaultCrossfade,
+		Zoom: DefaultZoom, ShowNotch: true, CrossfadeSeconds: DefaultCrossfade, WavyProgress: true,
 	}
 }
 
@@ -113,6 +128,7 @@ func (s *Settings) clone() Settings {
 	c := *s
 	c.Recent = slices.Clone(s.Recent)
 	c.Shortcuts = maps.Clone(s.Shortcuts)
+	c.BlockedArtists = slices.Clone(s.BlockedArtists)
 	return c
 }
 
@@ -220,6 +236,7 @@ func Parse(data []byte) (Settings, error) {
 		read.NotifyTrack, read.ShowTray = false, false
 	}
 	read.CrossfadeSeconds = ClampCrossfade(read.CrossfadeSeconds)
+	read.BlockedArtists = slices.DeleteFunc(read.BlockedArtists, func(b BlockedArtist) bool { return b.ID == "" })
 	return read, nil
 }
 

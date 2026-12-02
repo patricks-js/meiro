@@ -21,7 +21,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/elianiva/meiro/internal/artwork"
-	"github.com/elianiva/meiro/internal/lrclib"
 	"github.com/elianiva/meiro/internal/lyrics"
 	"github.com/elianiva/meiro/internal/playstate"
 	"github.com/elianiva/meiro/internal/settings"
@@ -119,6 +118,40 @@ func TestMiniPlayerShowsAndControlsWhatPlays(t *testing.T) {
 	}
 }
 
+func TestMiniPlayerKeepsQueueLengthsAtTheRightEdge(t *testing.T) {
+	a := newTestApp(t)
+	items := []youtube.MusicItem{
+		{VideoID: "a", Title: "Track a", Duration: "3:12"},
+		{VideoID: "b", Title: "Track b", Duration: "4:17"},
+	}
+	a.queue.restore(playstate.State{Items: items, Index: 0, RecStart: -1})
+	a.current = a.queue.current()
+	a.setMiniShown(true)
+	tt := ui.NewTester(a.miniPlayer, miniWidth, miniHeight)
+	tt.Frame()
+
+	row, ok := tt.Find("Track b")
+	if !ok {
+		t.Fatalf("the queue row is missing: %q", tt.Texts())
+	}
+	length, ok := tt.Find("4:17")
+	if !ok {
+		t.Fatalf("the queue row has no length: %q", tt.Texts())
+	}
+	if gap := row.X + row.W - (length.X + length.W); gap > 10 {
+		t.Fatalf("the length ends %.0f DIPs before the row's edge, want it against the edge", gap)
+	}
+	tt.Move(row.X+row.W/2, row.Y+row.H/2)
+	tt.Frame()
+	menu, ok := tt.Find("More options for Track b")
+	if !ok {
+		t.Fatalf("hovering the row shows no menu button: %q", tt.Texts())
+	}
+	if gap := row.X + row.W - (menu.X + menu.W); gap > 10 {
+		t.Fatalf("the menu button ends %.0f DIPs before the row's edge, want it in the length's place", gap)
+	}
+}
+
 func TestMiniPlayerPicksThePlaybackSpeedFromItsOverflowMenu(t *testing.T) {
 	a := newTestApp(t)
 	a.queue.restore(playstate.State{Items: tracks("a"), Index: 0, RecStart: -1})
@@ -164,6 +197,12 @@ func TestGoToArtistFromMiniPlayerOpensTheArtistPage(t *testing.T) {
 	main := ui.NewTester(a.view, 1000, 700)
 	main.Frame()
 	mini := ui.NewTester(a.miniPlayer, miniWidth, miniHeight)
+	mini.Frame()
+	more, ok := mini.Find("More options for Album Track One")
+	if !ok {
+		t.Fatalf("the queue row has no menu: %q", mini.Texts())
+	}
+	mini.Move(more.X+more.W/2, more.Y+more.H/2)
 	mini.Frame()
 	if err := mini.Click("More options for Album Track One"); err != nil {
 		t.Fatal(err)
@@ -242,8 +281,8 @@ func TestRelatedPlaylistOpensItsPage(t *testing.T) {
 
 func TestLyricsSwitchBetweenSyncedAndStatic(t *testing.T) {
 	a := newTestApp(t)
-	a.lyricsSource = func(context.Context, lrclib.Query) (*lrclib.Lyrics, error) {
-		return &lrclib.Lyrics{
+	a.lyricsSource = func(context.Context, lyrics.Query) (lyrics.Result, error) {
+		return lyrics.Result{
 			Plain:  "first words\nsecond words",
 			Synced: []lyrics.Line{{At: 0, Text: "first words"}, {At: 30 * time.Second, Text: "second words"}},
 		}, nil
@@ -299,12 +338,12 @@ func TestPlayingFromRelatedQueuesOnlySongs(t *testing.T) {
 func TestFailedLyricsLookupIsTriedAgain(t *testing.T) {
 	a := newTestApp(t)
 	calls := 0
-	a.lyricsSource = func(context.Context, lrclib.Query) (*lrclib.Lyrics, error) {
+	a.lyricsSource = func(context.Context, lyrics.Query) (lyrics.Result, error) {
 		calls++
 		if calls == 1 {
-			return nil, errors.New("lrclib: 503 Service Unavailable")
+			return lyrics.Result{}, errors.New("lyrics: 503 Service Unavailable")
 		}
-		return &lrclib.Lyrics{Synced: []lyrics.Line{{At: 0, Text: "first words"}}}, nil
+		return lyrics.Result{Synced: []lyrics.Line{{At: 0, Text: "first words"}}}, nil
 	}
 	a.queue.restore(playstate.State{Items: tracks("a"), Index: 0, RecStart: -1})
 	a.current = a.queue.current()
@@ -625,9 +664,9 @@ func TestNotchArtworkIgnoresLatePreviousCover(t *testing.T) {
 func TestNotchLyricsFollowSeekingAndTrackChanges(t *testing.T) {
 	a := notchTestApp(t)
 	calls := 0
-	a.lyricsSource = func(_ context.Context, q lrclib.Query) (*lrclib.Lyrics, error) {
+	a.lyricsSource = func(_ context.Context, q lyrics.Query) (lyrics.Result, error) {
 		calls++
-		return &lrclib.Lyrics{Synced: []lyrics.Line{
+		return lyrics.Result{Synced: []lyrics.Line{
 			{At: 0, Text: q.Title + " first"},
 			{At: 10 * time.Second, Text: q.Title + " second"},
 			{At: 20 * time.Second, Text: q.Title + " third"},
@@ -721,18 +760,18 @@ func TestNotchLyricsHaveStaticEmptyAndRetryStates(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			a := notchTestApp(t)
 			calls := 0
-			a.lyricsSource = func(context.Context, lrclib.Query) (*lrclib.Lyrics, error) {
+			a.lyricsSource = func(context.Context, lyrics.Query) (lyrics.Result, error) {
 				calls++
 				switch scenario {
 				case "static":
-					return &lrclib.Lyrics{Plain: "Words without timestamps"}, nil
+					return lyrics.Result{Plain: "Words without timestamps"}, nil
 				case "empty":
-					return nil, nil
+					return lyrics.Result{}, nil
 				default:
 					if calls == 1 {
-						return nil, errors.New("offline")
+						return lyrics.Result{}, errors.New("offline")
 					}
-					return &lrclib.Lyrics{Synced: []lyrics.Line{{At: 0, Text: "Recovered lyrics"}}}, nil
+					return lyrics.Result{Synced: []lyrics.Line{{At: 0, Text: "Recovered lyrics"}}}, nil
 				}
 			}
 			tt := ui.NewTester(a.notchView, 284, 38)
@@ -771,8 +810,8 @@ func TestNotchLyricsHaveStaticEmptyAndRetryStates(t *testing.T) {
 
 func TestNotchWaitsForCurrentLyricsWhenTrackChanges(t *testing.T) {
 	a := notchTestApp(t)
-	a.lyricsSource = func(_ context.Context, q lrclib.Query) (*lrclib.Lyrics, error) {
-		return &lrclib.Lyrics{Synced: []lyrics.Line{{At: 0, Text: q.Title + " lyrics"}}}, nil
+	a.lyricsSource = func(_ context.Context, q lyrics.Query) (lyrics.Result, error) {
+		return lyrics.Result{Synced: []lyrics.Line{{At: 0, Text: q.Title + " lyrics"}}}, nil
 	}
 	drain := deferredRunner(a)
 	tt := ui.NewTester(a.notchView, 284, 38)
@@ -952,8 +991,8 @@ func TestNotchFallbackKeepsAudioAndMiniPlayerControls(t *testing.T) {
 
 func TestNotchProgressSeeksWithoutInterferenceFromTheMainPlayer(t *testing.T) {
 	a := notchTestApp(t)
-	a.lyricsSource = func(context.Context, lrclib.Query) (*lrclib.Lyrics, error) {
-		return &lrclib.Lyrics{Synced: []lyrics.Line{
+	a.lyricsSource = func(context.Context, lyrics.Query) (lyrics.Result, error) {
+		return lyrics.Result{Synced: []lyrics.Line{
 			{At: 0, Text: "Opening line"},
 			{At: 10 * time.Second, Text: "Middle line"},
 			{At: 40 * time.Second, Text: "Last line"},
@@ -1313,9 +1352,9 @@ func TestNotchOpenMeiroCollapsesWithoutChangingPlayback(t *testing.T) {
 	a.router.Push("/home")
 	a.notch.cutout.Width = cutoutWidth
 	calls := 0
-	a.lyricsSource = func(context.Context, lrclib.Query) (*lrclib.Lyrics, error) {
+	a.lyricsSource = func(context.Context, lyrics.Query) (lyrics.Result, error) {
 		calls++
-		return &lrclib.Lyrics{Synced: []lyrics.Line{{At: 0, Text: "Keep these lyrics"}}}, nil
+		return lyrics.Result{Synced: []lyrics.Line{{At: 0, Text: "Keep these lyrics"}}}, nil
 	}
 	bounds := a.notch.bounds()
 	tt := ui.NewTester(a.notchView, bounds.Width, bounds.Height)

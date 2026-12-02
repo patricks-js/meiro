@@ -249,6 +249,25 @@ func TestRepeatModes(t *testing.T) {
 	}
 }
 
+func TestARepeatedTrackIsRecordedAgain(t *testing.T) {
+	a, _ := tonesApp(t, 5)
+	a.historyPath = filepath.Join(t.TempDir(), "history.json")
+	t.Cleanup(a.historyWriter.Wait)
+	a.repeat = repeatTrack
+	q := []youtube.MusicItem{song("a")}
+	a.play(q[0], q)
+	pollUntil(t, a, "the first play", func() bool { return len(a.history) == 1 })
+	a.trackEnded()
+	pollUntil(t, a, "the repeat", func() bool { return len(a.history) == 2 })
+	if a.history[0].VideoID != "a" || a.history[1].VideoID != "a" {
+		t.Fatalf("history = %+v, want two plays of the same track", a.history)
+	}
+	a.historyWriter.Wait()
+	if saved := history.Read(a.historyPath); len(saved) != 2 {
+		t.Errorf("saved history has %d plays, want 2", len(saved))
+	}
+}
+
 func TestTurningShuffleOffPutsTheQueueBack(t *testing.T) {
 	a, _ := playbackApp(t)
 	q := tracks("a", "b", "c", "d")
@@ -1391,8 +1410,14 @@ func TestAQueueRowShowsItsActionsUnderThePointer(t *testing.T) {
 	if !ok {
 		t.Fatalf("no menu button: %q", tt.Texts())
 	}
-	if !(cross.X < length.X && length.X < menu.X) {
+	if !(cross.X < length.X && menu.X < length.X) {
 		t.Errorf("the row reads cross at %.0f, length at %.0f, menu at %.0f", cross.X, length.X, menu.X)
+	}
+	if gap := row.X + row.W - (length.X + length.W); gap < 0 || gap > 12 {
+		t.Errorf("the length ends %.0f DIPs from the row's edge, want it against the edge", gap)
+	}
+	if menu.X+menu.W < length.X+length.W {
+		t.Errorf("the menu ends at %.0f before the length's edge at %.0f, want it in the length's place", menu.X+menu.W, length.X+length.W)
 	}
 	if err := tt.Click("More options for Track b"); err != nil {
 		t.Fatal(err)

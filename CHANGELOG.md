@@ -12,6 +12,58 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Up next opens as a compact popup from the player bar.** Clicking the Up next button shows the queue in a compact floating island above the bar without leaving the current page; clicking the track info or expand button still opens the full player.
 - **Age-restricted tracks play when signed in.** When an age-restricted track fails to resolve anonymously, Meiro automatically retries with your signed-in account cookies without needing "Play audio as my account" enabled for every song.
 
+## [0.8.4] - 2026-11-26
+
+### Added
+
+- **Browse your listening history.** History in the navigation rail lists the songs you played, grouped by day. When you are signed in, it also shows your YouTube Music account history and merges it into the same list, so plays from your phone show up next to plays on this computer.
+
+### Changed
+
+- **A song row keeps its length at the right edge.** In playlists, albums, search results, Up next and the mini player, the length sits against the row's edge, and the three-dot menu takes its place under the pointer.
+- **The mini player uses smaller controls.** The Auto-play switch, Clear queue, Open Meiro and Quit are sized for the narrow window.
+
+## [0.8.3] - 2026-11-25
+
+### Changed
+
+- **Disliking the song that is playing skips to the next one.** This matches YouTube Music. Disliking any other song does not change playback.
+
+### Fixed
+
+- **Dislikes in the queue survive a restart.** After reopening Meiro, songs you disliked still show as disliked and Auto-skip disliked songs keeps skipping them. Before, the queue came back without knowing which songs were disliked.
+
+### Added
+
+- **Block artists you never want to hear.** Choose Block artist in a song's menu, or Block on an artist's page, and Meiro skips their songs, removes them from your queue, and hides them from search, recommendations and autoplay. On albums, playlists and artist pages their songs stay in the list, greyed out. A song that only features a blocked artist still plays. Unblock them from the same places or from Settings, where Blocked artists lists everyone you blocked.
+
+## [0.8.2] - 2026-11-25
+
+### Fixed
+
+- **Songs no longer fail when Bun is installed.** yt-dlp cannot use newer Bun versions to solve YouTube's challenges, so every song failed with “The page needs to be reloaded”. Meiro now uses Node.js, or the QuickJS in the full build. Minimal builds need Node.js on `PATH`.
+
+## [0.8.1] - 2026-11-24
+
+### Fixed
+
+- **A late artist lookup no longer shifts a Last.fm scrobble.** When Meiro finds the artist after a track starts, the scrobble keeps the real start time, and the listening before the lookup finishes counts.
+- **Repeats count as plays in History and Stats.** Playing the same song again, including repeat-one, adds a new play instead of being skipped.
+
+## [0.8.0] - 2026-11-24
+
+### Added
+
+- **Connect local AI assistants to Meiro.** Turn on AI control in Desktop settings and copy the setup prompt to connect a local MCP client for search, track and collection playback, radio, queue editing, and ratings. MCP clients can read the ratings Meiro knows.
+- **The progress bar can be flat again.** Appearance has a Wavy progress bar switch. Turn it off and the position bar stays a flat line instead of a travelling wave. The wave is still on by default, and the choice is saved between runs.
+- **Lyrics come from more sources.** Meiro now looks for lyrics in Unison, LyricsPlus and KuGou as well as Better Lyrics and LRCLIB, prefers word-synced results, and keeps YouTube Music as the fallback. A repeat listen reads them from a cache, and the next track's lyrics are fetched while the current one plays.
+
+### Fixed
+
+- **Keep the saved playback position.** Meiro restores it even when the track duration is still unknown.
+- **The first lyric starts below its controls.** A song's opening line no longer sits halfway down the lyrics panel with a large blank gap above it.
+- **More songs get their lyrics from Better Lyrics.** Better Lyrics keeps some songs under the track's length and others under its artist and title, so a lookup that found nothing one way is now asked the other way too. Songs Meiro used to pass over can show timed lyrics, word by word where Better Lyrics has them.
+
 ## [0.7.2] - 2026-11-17
 
 ### Changed
