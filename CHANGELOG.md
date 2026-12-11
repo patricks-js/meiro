@@ -6,11 +6,62 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Lyrics start at the top.** At the start of a song the lyrics sit right below their controls, and the line being sung moves down until it reaches the middle. Only then does the list scroll to keep it there, so no blank space opens above the first line when the second one starts.
+- **Now Playing in a tall window.** In a portrait window the artwork and playback controls take the top half and Up next, Lyrics and Related the bottom half, across the full width, instead of squeezing the panel beside the artwork.
+- **Now Playing uses a large window.** On a tall, wide window the artwork and its controls grow up to 640 points instead of stopping at 440, and the Up next, Lyrics and Related panel takes about a third of the width instead of a fixed 480, with lyrics lines up to 600 points wide. The buttons beside play and the volume slider grow with the artwork. Smaller windows look as before.
+- The MCP setup prompt tells clients to reload MCP servers or start a new session if the tools are still missing.
+
 ### Added
 
 - **The mouse wheel adjusts the volume.** Scrolling over the volume slider or mute button in the player bar, now playing view, or mini player raises or lowers the volume in 5% steps.
 - **Up next opens as a compact popup from the player bar.** Clicking the Up next button shows the queue in a compact floating island above the bar without leaving the current page; clicking the track info or expand button still opens the full player.
 - **Age-restricted tracks play when signed in.** When an age-restricted track fails to resolve anonymously, Meiro automatically retries with your signed-in account cookies without needing "Play audio as my account" enabled for every song.
+- **Like and dislike from the mini player.** When you are signed in, the mini player shows the heart and thumbs down beside the song, as Now Playing does.
+- **Manage your library with AI control.** With AI control on, signed-in users can let local AI clients read library playlists and saved albums, create private playlists, add tracks to private playlists you own, and save collections.
+
+### Fixed
+
+- **The window buttons on Linux show in full.** On KDE Plasma and other desktops with newer GTK, the page covered the top half of the minimise, maximise and close buttons. They now sit in their own band above the page.
+- **Synced lyrics match the recording you play.** Lyrics timed for another recording of the song, such as the studio take of a live track, no longer run ahead or behind it. Meiro looks for lyrics timed for the track's own length, then YouTube Music's, and shows the text without timing when none match.
+- **The mini player's lyrics follow the song while Now Playing shows them too.** With the lyrics open in both the main window and the mini player, the mini player stopped scrolling to the line being sung.
+
+## [0.9.2] - 2026-12-09
+
+### Added
+
+- **ListenBrainz scrobbling, also to your own server.** In Settings, enter your ListenBrainz user token, or the address of any server that speaks the ListenBrainz API, such as Koito. Meiro sends what is playing and each play by the same rules as Last.fm, and you can use both at once. Plays that could not be sent are kept and retried, also after a restart, and the token is encrypted on disk.
+
+### Changed
+
+- **Text fields follow Material 3.** The playlist name, songs to cache and Cookie header fields keep their label in view while you type, and the songs to cache field shows its error right under it.
+
+## [0.9.1] - 2026-12-08
+
+### Changed
+
+- **Songs start up to 2 seconds sooner with loudness normalization.** Meiro looks up a song's loudness while it finds the audio, instead of before.
+- **Player tabs sit in a pill.** Up next, Lyrics and Related share a rounded track in the player and the miniplayer, so the row reads as one control.
+
+## [0.9.0] - 2026-12-08
+
+### Changed
+
+- **Faster, lighter window.** Meiro now runs on the new MyGo 1.0 engine, which redraws only what changed. Idle windows use almost no CPU and scrolling and typing stay smooth. Linux builds move to GTK 4.
+- **Lower memory use on Linux.** Meiro gives memory back to the system as it draws and no longer keeps a second copy of its font in memory, about 11 MB less at idle.
+
+## [0.8.5] - 2026-12-05
+
+### Added
+
+- **Command palette.** Press Ctrl+Shift+P (Cmd+Shift+P on a Mac) to search every action, such as Zoom in, Shuffle or Settings, and run it with Enter. Each one shows the key you bound to it.
+
+### Changed
+
+- **Songs glide into place.** When you remove or move a song in the queue, or change a playlist's order, the rows around it slide to their new places instead of jumping.
+- **Search loads more results before you reach the end.** The next page starts loading a few rows before the bottom, so the list rarely stops while you scroll.
+- **Playback buttons in the Windows taskbar preview.** Hover the taskbar button to go to the previous track, play or pause, or skip to the next.
 
 ## [0.8.4] - 2026-11-26
 

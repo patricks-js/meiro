@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/updater/native"
+	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/elianiva/meiro/internal/applog"
@@ -64,6 +64,7 @@ func main() {
 		}
 		return
 	}
+	mmapLargeAllocations()
 	debug.SetGCPercent(gcPercentForArtworkHeavyHeap)
 	stopMemprof := memprof.Start(15 * time.Second)
 	proc.ExtendPath()
@@ -72,7 +73,7 @@ func main() {
 		return
 	}
 	logsDir, closeLog := openLog()
-	mygo.Use(native.Plugin)
+	mygo.Use(updater.Plugin)
 	a := newApp()
 	a.logsDir = logsDir
 	mygo.App.WhenReady(func() {
@@ -87,14 +88,15 @@ func main() {
 		a.displayScale = displayScale()
 		mygo.Screen.OnDisplaysChanged(func() { a.update(func() { a.displayScale = displayScale() }) })
 		a.desktop = &desktop{win: mygo.NewWindow(mygo.WindowOptions{
-			Title:         "Meiro",
-			Width:         1180,
-			Height:        760,
-			MinWidth:      860,
-			MinHeight:     560,
-			StateKey:      "meiro",
-			TitleBarStyle: mygo.TitleBarHidden,
-			Content:       ui.View(a.frame),
+			Title:          "Meiro",
+			Width:          1180,
+			Height:         760,
+			MinWidth:       860,
+			MinHeight:      560,
+			StateKey:       "meiro",
+			TitleBarStyle:  mygo.TitleBarHidden,
+			TitleBarHeight: titleBarHeight(runtime.GOOS),
+			Content:        ui.View(a.frame),
 		})}
 		controls := a.systemMediaControls()
 		controls.Window = a.desktop.win.NativeHandle()
@@ -121,6 +123,7 @@ func main() {
 		a.every(flushInterval, func() { a.update(a.flushScrobbles) })
 		a.desktop.win.OnClosed(a.stopTicking)
 		mygo.App.OnQuit(a.shutdown)
+		a.refresh()
 	})
 	err := mygo.App.Run()
 	a.stopTicking()
@@ -137,6 +140,22 @@ func main() {
 func (a *app) releaseArtwork() {
 	a.thumbs.Purge()
 	a.run(debug.FreeOSMemory)
+}
+
+// linuxTitleBarHeight is the height of the band GTK's window buttons sit
+// in on Linux, Breeze's header bar height. Without it MyGo takes the
+// height GTK measures for the buttons, which some GTK and theme pairs get
+// wrong: GTK 4.22 with Breeze measures 4 px, the sheet then covered the
+// buttons and they were cut at the top edge (issue #350).
+const linuxTitleBarHeight = 46
+
+// titleBarHeight is WindowOptions.TitleBarHeight for an OS: zero keeps
+// MyGo's own height elsewhere.
+func titleBarHeight(goos string) int {
+	if goos == "linux" {
+		return linuxTitleBarHeight
+	}
+	return 0
 }
 
 func displayScale() float32 {
@@ -201,10 +220,11 @@ func (a *app) setup() {
 		a.historyPath = filepath.Join(directory, "history.json")
 		a.restorePlayback(filepath.Join(directory, "playback.json"))
 		a.openScrobbler(secretfile.File{Path: filepath.Join(directory, "lastfm-session.txt"), Keychain: mygo.Secrets, Name: credentialsKey}, filepath.Join(directory, "lastfm-pending.json"))
+		a.openListenBrainz(secretfile.File{Path: filepath.Join(directory, "listenbrainz-token.txt"), Keychain: mygo.Secrets, Name: credentialsKey}, filepath.Join(directory, "listenbrainz-pending.json"), mygo.App.Version())
 		a.openCredits(filepath.Join(directory, "credits.json"))
 		a.openDownloads(filepath.Join(directory, "Downloads"))
 	} else {
-		a.account.signIn.err = err.Error()
+		a.account.signIn.err.Set(err.Error())
 	}
 	a.cacheSongsText = strconv.Itoa(a.settings.CacheSongs)
 	a.volume = a.settings.Volume
@@ -271,6 +291,7 @@ func (a *app) shutdown() {
 		a.downloads.writer.Wait()
 		a.playSave.writer.Wait()
 		a.scrobble.outbox.Wait()
+		a.scrobble.lb.outbox.Wait()
 		a.scrobble.credits.Wait()
 		a.desktop.close()
 		if a.discord != nil {

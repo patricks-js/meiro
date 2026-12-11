@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"github.com/elianiva/meiro/internal/mcpcontrol"
 	"github.com/elianiva/meiro/youtube"
 )
@@ -93,8 +91,8 @@ func TestMCPPlayNowSelectsDislikedTrackExplicitly(t *testing.T) {
 	if _, err := a.mcpCall(context.Background(), "play_now", json.RawMessage(`{"video_id":"9cHbvRUALrc"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if a.current.VideoID != requested || a.queue.index != 1 || !resolver.asked(requested) {
-		t.Fatalf("wanted explicit playback of %q at index 1, got %q at %d", requested, a.current.VideoID, a.queue.index)
+	if a.current.Peek().VideoID != requested || a.queue.index() != 1 || !resolver.asked(requested) {
+		t.Fatalf("wanted explicit playback of %q at index 1, got %q at %d", requested, a.current.Peek().VideoID, a.queue.index())
 	}
 }
 
@@ -124,7 +122,9 @@ func TestMCPQueueToolsPreserveCurrentDuplicate(t *testing.T) {
 	a.settings.AutoPlay = false
 	items := tracks("duplicate", "current copy", "tail", "upcoming")
 	items[1].VideoID = items[0].VideoID
-	a.queue.items, a.queue.index, a.current = items, 1, items[1]
+	a.queue.setItems(items)
+	a.queue.setIndex(1)
+	a.current.Set(items[1])
 	call := func(tool, args string) mcpState {
 		t.Helper()
 		value, err := a.mcpCall(t.Context(), tool, json.RawMessage(args))
@@ -190,6 +190,9 @@ func TestMCPSetupPreservesLaunchArguments(t *testing.T) {
 	if !strings.Contains(prompt, launch.config()) {
 		t.Fatal("setup prompt is missing the launch instructions")
 	}
+	if !strings.Contains(prompt, "reload MCP servers or start a new session") {
+		t.Fatal("setup prompt is missing the reload guidance")
+	}
 	flatpak := mcpLaunchFor("/app/bin/meiro", "linux", "com.elianiva.meiro", "")
 	if flatpak.Command != "flatpak" || !slices.Equal(flatpak.Args, []string{"run", "--command=meiro", "com.elianiva.meiro", "--mcp"}) {
 		t.Fatalf("Flatpak launch: %+v", flatpak)
@@ -212,7 +215,7 @@ func TestMCPSettingsShowSetupAndListenerFailure(t *testing.T) {
 	a.router.Push("/settings")
 	a.settings.MCPControl = true
 	a.mcpError = "test socket conflict"
-	tester := ui.NewTester(a.view, 1200, 1200)
+	tester := newTester(t, a.view, 1200, 1200)
 	if err := tester.Click("Search settings"); err != nil {
 		t.Fatal("settings search unavailable")
 	}
@@ -253,10 +256,11 @@ func TestMCPQueueBoundaryAndPaging(t *testing.T) {
 		t.Fatalf("empty queue: %+v", page)
 	}
 	base := tracks("current", "manual", "recommended", "also recommended")
-	a.queue.items, a.current = base, base[0]
-	a.queue.recStart = 2
+	a.queue.setItems(base)
+	a.current.Set(base[0])
+	a.queue.setRecStart(2)
 	for _, item := range base[2:] {
-		a.queue.generated[item.VideoID] = struct{}{}
+		a.queue.edit(func(d *queueData) { d.generated[item.VideoID] = struct{}{} })
 	}
 	call("queue_add", `{"video_ids":["aaaaaaaaaaa","bbbbbbbbbbb"],"position":"next"}`)
 	call("queue_add", `{"video_ids":["ccccccccccc"],"position":"end"}`)
@@ -286,9 +290,9 @@ func TestMCPCollectionPlayback(t *testing.T) {
 		t.Run(test.id, func(t *testing.T) {
 			a, _ := playbackApp(t)
 			a.settings.MCPControl = true
-			a.shuffle = !test.shuffle
-			a.queue.items = tracks("previous")
-			a.current = a.queue.items[0]
+			a.shuffle.Set(!test.shuffle)
+			a.queue.setItems(tracks("previous"))
+			a.current.Set(a.queue.items()[0])
 			raw := fmt.Appendf(nil, `{"collection_id":%q,"shuffle":%t}`, test.id, test.shuffle)
 			result, err := a.mcpCall(t.Context(), "play_now", raw)
 			if err != nil {
@@ -311,21 +315,21 @@ func TestMCPLikeAndRadio(t *testing.T) {
 	if _, err := a.mcpCall(t.Context(), "like", json.RawMessage(`{"rating":"like"}`)); err == nil || !strings.Contains(err.Error(), "sign in to Meiro") {
 		t.Fatalf("signed-out rating: %v", err)
 	}
-	a.current = youtube.MusicItem{VideoID: "9cHbvRUALrc", Title: "Seed"}
-	a.queue.items = append([]youtube.MusicItem{a.current}, tracks("old upcoming")...)
+	a.current.Set(youtube.MusicItem{VideoID: "9cHbvRUALrc", Title: "Seed"})
+	a.queue.setItems(append([]youtube.MusicItem{a.current.Peek()}, tracks("old upcoming")...))
 	result, err := a.mcpCall(t.Context(), "start_radio", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state := result.(mcpState); state.Track.VideoID != a.current.VideoID || slices.ContainsFunc(a.queue.items, func(item youtube.MusicItem) bool { return item.Title == "old upcoming" }) {
+	if state := result.(mcpState); state.Track.VideoID != a.current.Peek().VideoID || slices.ContainsFunc(a.queue.items(), func(item youtube.MusicItem) bool { return item.Title == "old upcoming" }) {
 		t.Fatalf("radio: %+v", state)
 	}
 
 	resetFakes()
 	signed := signedInApp(t)
 	signed.settings.MCPControl = true
-	signed.current = youtube.MusicItem{VideoID: "9cHbvRUALrc", Title: "Seed"}
-	signed.queue.items = []youtube.MusicItem{signed.current}
+	signed.current.Set(youtube.MusicItem{VideoID: "9cHbvRUALrc", Title: "Seed"})
+	signed.queue.setItems([]youtube.MusicItem{signed.current.Peek()})
 	checkRating := func(want string) {
 		t.Helper()
 		state, err := signed.mcpCall(t.Context(), "now_playing", nil)
@@ -344,7 +348,7 @@ func TestMCPLikeAndRadio(t *testing.T) {
 		}
 	}
 	checkRating("unknown")
-	signed.learnLikes([]youtube.MusicItem{{VideoID: signed.current.VideoID, Like: youtube.Liked}})
+	signed.learnLikes([]youtube.MusicItem{{VideoID: signed.current.Peek().VideoID, Like: youtube.Liked}})
 	checkRating("like")
 	for _, rating := range []string{"like", "like", "dislike", "none"} {
 		result, err := signed.mcpCall(t.Context(), "like", fmt.Appendf(nil, `{"rating":%q}`, rating))
@@ -353,8 +357,8 @@ func TestMCPLikeAndRadio(t *testing.T) {
 		}
 		checkRating(rating)
 	}
-	if likeWrites.Load() != 4 || signed.current.Like != youtube.Indifferent {
-		t.Fatalf("rating writes: %d, status %v", likeWrites.Load(), signed.current.Like)
+	if likeWrites.Load() != 4 || signed.current.Peek().Like != youtube.Indifferent {
+		t.Fatalf("rating writes: %d, status %v", likeWrites.Load(), signed.current.Peek().Like)
 	}
 }
 
@@ -401,6 +405,9 @@ func TestMCPSuccessResultsMatchSchemas(t *testing.T) {
 		"queue_move": `{"index":0,"to":1}`, "queue_remove": `{"index":0}`, "queue_clear": `{"confirm":true}`,
 		"seek": `{"seconds":1}`, "set_repeat": `{"mode":1}`, "set_shuffle": `{"enabled":true}`, "set_volume": `{"volume":0}`,
 		"like": `{"rating":"like"}`, "start_radio": `{}`,
+		"library_list": `{}`, "collection_tracks": `{"collection_id":"PLexample"}`,
+		"playlist_create": `{"title":"Example"}`, "playlist_add": `{"playlist_id":"PLexample","video_ids":["aaaaaaaaaaa"]}`,
+		"library_save": `{"collection_id":"PLexample"}`,
 	}
 	if len(tests) != len(listed.Result.Tools) {
 		t.Fatal("tool catalog and result cases differ")
@@ -409,7 +416,7 @@ func TestMCPSuccessResultsMatchSchemas(t *testing.T) {
 		t.Run(tool.Name, func(t *testing.T) {
 			a, _ := playbackApp(t)
 			signed := signedInApp(t)
-			a.account.session = signed.account.session
+			a.account.session.Set(signed.account.session.Peek())
 			a.settings.MCPControl = true
 			queue := tracks("aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc")
 			if tool.Name == "queue_add" {
@@ -419,6 +426,21 @@ func TestMCPSuccessResultsMatchSchemas(t *testing.T) {
 				}
 			} else {
 				a.playFrom(queue[1], queue, 1, youtube.UpNextOptions{}, "test")
+			}
+			switch tool.Name {
+			case "library_list", "collection_tracks", "playlist_create", "playlist_add", "library_save":
+				setMCPLibraryTransport(t, a, func(r *http.Request, _ map[string]any) *http.Response {
+					switch {
+					case strings.HasSuffix(r.URL.Path, "/playlist/create"):
+						return mcpLibraryResponse(`{"playlistId":"PLexample"}`)
+					case strings.HasSuffix(r.URL.Path, "/browse/edit_playlist"):
+						return mcpLibraryResponse(`{"status":"STATUS_SUCCEEDED"}`)
+					case tool.Name == "library_save":
+						return mcpLibraryResponse(mcpSaveHeader("PLexample", true))
+					default:
+						return mcpLibraryResponse(mcpOwnerHeader("PRIVATE", "PLexample", "PLexample", false))
+					}
+				})
 			}
 			value, err := a.mcpCall(t.Context(), tool.Name, json.RawMessage(tests[tool.Name]))
 			if err != nil {
@@ -442,11 +464,24 @@ type mcpTestSchema struct {
 	Required   []string
 	Properties map[string]mcpTestSchema
 	Items      *mcpTestSchema
+	AnyOf      []mcpTestSchema
 }
 
 func (schema mcpTestSchema) check(t *testing.T, path string, value any) {
 	t.Helper()
+	if len(schema.AnyOf) > 0 {
+		for _, variant := range schema.AnyOf {
+			if (variant.Type == "null") == (value == nil) {
+				variant.check(t, path, value)
+				return
+			}
+		}
+	}
 	switch data := value.(type) {
+	case nil:
+		if schema.Type == "null" {
+			return
+		}
 	case map[string]any:
 		if schema.Type == "object" {
 			for _, key := range schema.Required {
