@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-12
+
 ### Changed
 
 - **Lyrics start at the top.** At the start of a song the lyrics sit right below their controls, and the line being sung moves down until it reaches the middle. Only then does the list scroll to keep it there, so no blank space opens above the first line when the second one starts.
@@ -19,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Up next opens as a compact popup from the player bar.** Clicking the Up next button shows the queue in a compact floating island above the bar without leaving the current page; clicking the track info or expand button still opens the full player.
 - **Age-restricted tracks play when signed in.** When an age-restricted track fails to resolve anonymously, Meiro automatically retries with your signed-in account cookies without needing "Play audio as my account" enabled for every song.
 - **Like and dislike from the mini player.** When you are signed in, the mini player shows the heart and thumbs down beside the song, as Now Playing does.
+- **Mini player from the Linux tray.** Click the tray icon to open the same mini player as on macOS and Windows, or choose Mini player from the tray menu on panels where a click opens the menu. Linux trays do not say where their icon is, so your desktop places the window.
 - **Manage your library with AI control.** With AI control on, signed-in users can let local AI clients read library playlists and saved albums, create private playlists, add tracks to private playlists you own, and save collections.
 
 ### Fixed
