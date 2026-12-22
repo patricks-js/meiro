@@ -1,89 +1,81 @@
 package ytdlp
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
+
+	"pgregory.net/rapid"
 )
 
-// TestMain lets the test binary act as the yt-dlp stand-in when it re-executes.
-func TestMain(m *testing.M) {
-	if os.Getenv("MEIRO_FAKE_YTDLP") == "1" {
-		fmt.Println("https://example.com/audio")
-		return
-	}
-	os.Exit(m.Run())
-}
-
-func TestResolveUsesNodeAndNeverBun(t *testing.T) {
+func TestJSRuntimePrefersNodeThenQuickJSAndNeverBun(t *testing.T) {
 	dir := t.TempDir()
-	node := addTool(t, dir, "node")
-	addTool(t, dir, "bun")
-	addTool(t, dir, "yt-dlp")
-	t.Setenv("MEIRO_FAKE_YTDLP", "1")
 	t.Setenv("PATH", dir)
-	resetRuntime := func() {
-		jsRuntime.mu.Lock()
-		jsRuntime.found, jsRuntime.name, jsRuntime.args = false, "", nil
-		jsRuntime.mu.Unlock()
-	}
-	resetRuntime()
-	t.Cleanup(resetRuntime)
-
-	_, _, run, err := Resolve(context.Background(), "video", "cookie=value")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if run.JSRuntime != "node" {
-		t.Errorf("with node and bun on PATH, yt-dlp ran with %q, want node", run.JSRuntime)
-	}
-
-	if err := os.Remove(node); err != nil {
-		t.Fatal(err)
-	}
-	resetRuntime()
-	_, _, run, err = Resolve(context.Background(), "video", "cookie=value")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if run.JSRuntime == "bun" {
-		t.Errorf("with only bun on PATH, yt-dlp ran with %q", run.JSRuntime)
-	}
-}
-
-// addTool writes a stand-in tool and returns its path. Windows finds tools by
-// their .exe name and cannot run a shell script, so there the yt-dlp stand-in
-// is the test binary itself, which TestMain turns into a URL printer.
-func addTool(t *testing.T, dir, name string) string {
-	t.Helper()
-	path := filepath.Join(dir, name)
-	if runtime.GOOS == "windows" {
-		path += ".exe"
-		if name == "yt-dlp" {
-			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
+	rapid.Check(t, func(t *rapid.T) {
+		hasNode, hasQjs := rapid.Bool().Draw(t, "node"), rapid.Bool().Draw(t, "qjs")
+		for name, present := range map[string]bool{"node": hasNode, "qjs": hasQjs, "bun": rapid.Bool().Draw(t, "bun")} {
+			path := filepath.Join(dir, name)
+			if runtime.GOOS == "windows" {
+				path += ".exe"
 			}
-			data, err := os.ReadFile(exe)
-			if err != nil {
-				t.Fatal(err)
+			_ = os.Remove(path)
+			if present {
+				if err := os.WriteFile(path, nil, 0o755); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if err := os.WriteFile(path, data, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			return path
 		}
-	}
-	writeTool(t, path)
-	return path
+		name, args := lookupJSRuntime()
+		want := map[[2]bool]string{{false, false}: "none", {true, false}: "node", {false, true}: "quickjs", {true, true}: "node"}[[2]bool{hasNode, hasQjs}]
+		if name != want || (args != nil) != (want != "none") {
+			t.Fatalf("node=%t qjs=%t: runtime = %q %v, want %q", hasNode, hasQjs, name, args, want)
+		}
+	})
 }
 
-func writeTool(t *testing.T, path string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte("#!/bin/sh\necho https://example.com/audio\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+func TestGarbageOutputNeverPanics(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		output := rapid.String().Draw(t, "output")
+		if reason := LastError(output); reason != "" && !strings.Contains(output, reason) {
+			t.Fatalf("LastError(%q) = %q", output, reason)
+		}
+		netscape(output)
+		durationFromURL(rapid.String().Draw(t, "url"))
+	})
+}
+
+func TestParseNetscapeCookiesFiltersAndPrefersMusicDomain(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		now := time.Unix(1_000_000, 0)
+		baseVal := rapid.StringMatching(`[a-z0-9]{3,8}`).Draw(t, "baseVal")
+		musicVal := rapid.StringMatching(`[a-z0-9]{3,8}`).Draw(t, "musicVal")
+		otherVal := rapid.StringMatching(`[a-z0-9]{3,8}`).Draw(t, "otherVal")
+		musicFirst := rapid.Bool().Draw(t, "musicFirst")
+		otherDomain := rapid.SampledFrom([]string{"accounts.youtube.com", "www.youtube.com", "example.com"}).Draw(t, "otherDomain")
+		subPath := rapid.SampledFrom([]string{"/signin", "/watch"}).Draw(t, "subPath")
+
+		lines := []string{
+			"# Netscape HTTP Cookie File",
+			fmt.Sprintf("%s\tFALSE\t/\tTRUE\t2000000\tSIDCC\t%s", otherDomain, otherVal),
+			fmt.Sprintf(".youtube.com\tTRUE\t%s\tTRUE\t2000000\tSIDCC\t%s", subPath, otherVal),
+			".youtube.com\tTRUE\t/\tTRUE\t500\tEXPIRED\told",
+			"#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tEMPTY\t",
+			"#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tKEEP\tok",
+		}
+		baseLine := fmt.Sprintf(".youtube.com\tTRUE\t/\tTRUE\t2000000\tSIDCC\t%s", baseVal)
+		musicLine := fmt.Sprintf("music.youtube.com\tFALSE\t/\tTRUE\t2000000\tSIDCC\t%s", musicVal)
+		if musicFirst {
+			lines = append(lines, musicLine, baseLine)
+		} else {
+			lines = append(lines, baseLine, musicLine)
+		}
+		got := parseNetscapeCookies(strings.Join(lines, "\n"), now)
+		if got != "KEEP=ok; SIDCC="+musicVal {
+			t.Fatalf("parseNetscapeCookies = %q, want %q", got, "KEEP=ok; SIDCC="+musicVal)
+		}
+	})
 }

@@ -75,8 +75,12 @@ var baseline = sync.OnceValue(func() *Theme { return New(Config{}, false) })
 // glide from one to another) updates it in place, with nothing remade.
 var (
 	activeMu sync.RWMutex
-	active   = map[*ui.Context]func() *Theme{}
+	active   = map[*ui.Context]*provider{}
 )
+
+// provider is one window's theme source, so the window's cleanup can tell its
+// own entry from a newer one still in use.
+type provider struct{ get func() *Theme }
 
 // window is the context of the window being made or handled, nil outside.
 func window() (c *ui.Context) {
@@ -84,10 +88,22 @@ func window() (c *ui.Context) {
 	return ui.Current()
 }
 
+// provide records get for the window being made, and drops it when that
+// window's view goes, as the app does for its own per-window maps. A window
+// that closes and opens again must not leave the old theme and its window
+// behind.
 func provide(get func() *Theme) {
+	c, p := window(), &provider{get}
 	activeMu.Lock()
-	active[window()] = get
+	active[c] = p
 	activeMu.Unlock()
+	ui.OnCleanup(func() {
+		activeMu.Lock()
+		if active[c] == p {
+			delete(active, c)
+		}
+		activeMu.Unlock()
+	})
 }
 
 // Provide makes th the theme of the elements made from now on in this
@@ -95,7 +111,7 @@ func provide(get func() *Theme) {
 func Provide(th *Theme) {
 	provide(func() *Theme { return th })
 	c := ui.Current()
-	c.SetTheme(th.UI(c.Theme()))
+	c.SetTheme(th.UI(ui.Untrack(c.Theme)))
 }
 
 // ProvideLive makes the theme that get returns the theme of the elements
@@ -107,10 +123,10 @@ func ProvideLive(get func() *Theme) { provide(get) }
 // source is the theme the element being made follows: a tracked read.
 func source() func() *Theme {
 	activeMu.RLock()
-	g := active[window()]
+	p := active[window()]
 	activeMu.RUnlock()
-	if g != nil {
-		return g
+	if p != nil {
+		return p.get
 	}
 	return baseline
 }
@@ -129,7 +145,7 @@ func (p pal) peek() *Scheme { return ui.Untrack(p) }
 
 // repaintOnTheme repaints e when the theme changes.
 func repaintOnTheme(e ui.Element, p pal) {
-	ui.Watch(func() Scheme { return *p() }, func(_, _ Scheme) { e.Repaint() })
+	ui.Watch(p, func(_, _ *Scheme) { e.Repaint() })
 }
 
 func (t *Theme) UI(base *ui.Theme) *ui.Theme {

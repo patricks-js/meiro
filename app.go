@@ -21,6 +21,7 @@ import (
 	"github.com/elianiva/meiro/internal/lru"
 	"github.com/elianiva/meiro/internal/lyrics"
 	"github.com/elianiva/meiro/internal/mcpcontrol"
+	"github.com/elianiva/meiro/internal/playerjs"
 	"github.com/elianiva/meiro/internal/posthog"
 	"github.com/elianiva/meiro/internal/proc"
 	"github.com/elianiva/meiro/internal/report"
@@ -76,7 +77,7 @@ type app struct {
 	keyboard      keyboardState
 	palette       *command.State
 	openPath      func(path string) error
-	hasPremium    func(ctx context.Context, cookie string) (bool, error)
+	hasPremium    func(ctx context.Context, cookie string, onCookies func(string)) (bool, error)
 	logsDir       string
 	notice        string // the last message shown as a toast; set it with a.say
 	noticeSeq     uint64
@@ -171,6 +172,8 @@ type app struct {
 	audioCache         *audio.Cache
 	audioAuth          audioAuth
 	traces             resolveTraces
+	playerJS           *playerjs.Solver
+	visionOSBans       visionOSBans
 	nerd               *ui.Signal[bool]
 	playing            playingAudio
 	retiredAudioCaches []*audio.Cache
@@ -204,7 +207,7 @@ func newApp() *app {
 		openURL:        mygo.Shell.OpenExternal,
 		keepRunning:    mygo.Power.KeepRunning,
 		bundled:        proc.Bundled,
-		nowPlaying:     nowPlayingState{open: ui.NewSignal(false), closing: ui.NewSignal(false), tab: ui.NewSignal(tabQueue), queueOnly: ui.NewSignal(false), queuePopup: ui.NewSignal(false), miniOpen: ui.NewSignal(false), volumePopup: ui.NewSignal(false), speedMenu: ui.NewSignal(""), queueFollow: ui.NewSignal(""), queueDrops: ui.NewSignal(0), queueSelectionAnchor: -1, queueSelectionCursor: -1, queueSelection: ui.NewSet[string](), lyricsFollow: newLyricFollow(), miniLyricsFollow: newLyricFollow(), lyrics: lyricsState{explain: ui.NewSignal(false)}},
+		nowPlaying:     nowPlayingState{open: ui.NewSignal(false), closing: ui.NewSignal(false), tab: ui.NewSignal(tabQueue), queueOnly: ui.NewSignal(false), queuePopup: ui.NewSignal(false), miniOpen: ui.NewSignal(false), volumePopup: ui.NewSignal(false), speedMenu: ui.NewSignal(""), queueFollow: ui.NewSignal(0), queueDrops: ui.NewSignal(0), queueSelectionAnchor: -1, queueSelectionCursor: -1, queueSelection: ui.NewSet[string](), lyricsFollow: newLyricFollow(), miniLyricsFollow: newLyricFollow(), lyrics: lyricsState{explain: ui.NewSignal(false)}},
 		pages:          lru.New[string, *pageData](pageCacheLimit),
 		details:        lru.New[string, detail](pageCacheLimit),
 		carousels:      lru.New[string, *m3.CarouselState](pageCacheLimit * 4),
@@ -240,7 +243,8 @@ func newApp() *app {
 	a.palette = command.NewState()
 	a.notifications = mygo.NotificationsSupported
 	a.scrobble = newScrobbler()
-	a.playback = newPlayback(audio.NewURLs(resolveAudio(youtube.NewClient(youtube.Options{}), &a.audioAuth, &a.traces)), a.settings.Volume)
+	a.playerJS = playerjs.New(playerjs.Origin)
+	a.playback = newPlayback(audio.NewURLs(resolveAudio(youtube.NewClient(youtube.Options{}), a.playerJS, &a.audioAuth, &a.traces, &a.visionOSBans)), a.settings.Volume)
 	a.aiFilter = newAIFilter()
 	a.cacheSongsText = strconv.Itoa(a.settings.CacheSongs)
 	a.run = func(work func()) {

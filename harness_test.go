@@ -38,6 +38,7 @@ var (
 	fakePageID        atomic.Value
 	libraryLoads      atomic.Int32
 	playlistCreates   atomic.Int32
+	emptyLibrary      atomic.Bool
 	playlistDeletes   atomic.Int32
 	likeWrites        atomic.Int32
 	subscribeWrites   atomic.Int32
@@ -361,7 +362,7 @@ func newTestApp(t testing.TB) *app {
 	a.streams = audio.NewURLs(func(context.Context, string) (string, time.Duration, error) {
 		return "", 0, errors.New("no network in tests")
 	})
-	a.hasPremium = func(context.Context, string) (bool, error) { return false, nil }
+	a.hasPremium = func(context.Context, string, func(string)) (bool, error) { return false, nil }
 	a.collectInfo = func(_ context.Context, version string) report.Info {
 		return report.Info{App: version, OS: runtime.GOOS, Arch: runtime.GOARCH, YtDlp: "2026.01.01", FFmpeg: "7.1"}
 	}
@@ -517,6 +518,7 @@ const nestedAlbumResponse = `{"contents":{"twoColumnBrowseResultsRenderer":{
 "tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
 {"musicResponsiveHeaderRenderer":{
 "title":{"runs":[{"text":"After Hours"}]},
+"straplineTextOne":{"runs":[{"text":"Aurora Vale","navigationEndpoint":{"browseEndpoint":{"browseId":"UCartist"}}}]},
 "straplineThumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://img.test/artist.png"}]}}},
 "thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://img.test/album-small.png"},{"url":"https://img.test/album.png"}]}}}
 }}
@@ -635,6 +637,7 @@ func resetFakes() {
 	historyFails.Store(false)
 	aiChecks.Store(0)
 	refuseWrites.Store(false)
+	emptyLibrary.Store(false)
 	duplicateWrites.Store(false)
 	hypeSongAdded.Store(false)
 	fakeLikeState.Store("")
@@ -975,6 +978,9 @@ func written() playlistWrite {
 }
 
 func libraryPage() string {
+	if emptyLibrary.Load() {
+		return `{"contents":{}}`
+	}
 	album := ""
 	if fakeSaved(fakeAlbumPlaylist) {
 		album = `{"musicTwoRowItemRenderer":{

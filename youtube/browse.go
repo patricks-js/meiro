@@ -69,8 +69,53 @@ type MusicSection struct {
 	MoreID            string      `json:"moreId,omitempty"`
 }
 
+// quickPicksPages is how many more pages of the home feed to read for its
+// Quick picks.
+const quickPicksPages = 4
+
+// isQuickPicks reports whether a home shelf is Quick picks, which YouTube
+// renamed to Song mixes in late 2026. Only the title tells it apart: other
+// shelves share its layout, and shelves have no lasting ID.
+func isQuickPicks(s MusicSection) bool {
+	return strings.EqualFold(s.Title, "Quick picks") || strings.EqualFold(s.Title, "Song mixes")
+}
+
+// GetHomeFeed reads the home feed and puts Quick picks first. YouTube orders
+// the shelves itself and may leave Quick picks to a later page, so this reads
+// on until it finds the shelf.
 func (c *Client) GetHomeFeed(ctx context.Context) (*BrowseResult, error) {
-	return c.browse(ctx, "FEmusic_home")
+	result, err := c.browse(ctx, "FEmusic_home")
+	if err != nil {
+		return nil, err
+	}
+	for range quickPicksPages {
+		if result.leadWithQuickPicks() || result.ContinuationToken == "" {
+			return result, nil
+		}
+		page, err := c.ContinueBrowse(ctx, result.ContinuationToken)
+		if err != nil {
+			// The feed read so far is whole; its token can be asked for again.
+			return result, nil //nolint:nilerr // The error only ends the search.
+		}
+		result.Items = append(result.Items, page.Items...)
+		result.Sections = append(result.Sections, page.Sections...)
+		result.ContinuationToken = page.ContinuationToken
+	}
+	result.leadWithQuickPicks()
+	return result, nil
+}
+
+// leadWithQuickPicks moves Quick picks to the front, and reports whether the
+// feed has it.
+func (r *BrowseResult) leadWithQuickPicks() bool {
+	at := slices.IndexFunc(r.Sections, isQuickPicks)
+	if at < 0 {
+		return false
+	}
+	section := r.Sections[at]
+	copy(r.Sections[1:at+1], r.Sections[:at])
+	r.Sections[0] = section
+	return true
 }
 
 func (c *Client) GetExplore(ctx context.Context) (*BrowseResult, error) {
@@ -215,7 +260,77 @@ func (c *Client) GetAlbum(ctx context.Context, albumID string) (*BrowseResult, e
 	if !strings.HasPrefix(albumID, "MPR") && !strings.HasPrefix(albumID, "FEmusic_library_privately_owned_release") {
 		return nil, fmt.Errorf("youtube: invalid album ID %q", albumID)
 	}
-	return c.browse(ctx, albumID)
+	raw, err := c.execute(ctx, "browse", map[string]any{"browseId": albumID})
+	if err != nil {
+		return nil, err
+	}
+	root := decodeResponse(raw)
+	result := browseResult(root)
+	creditAlbumTracks(result, albumHeaderArtists(root), albumID)
+	return result, nil
+}
+
+// albumHeaderArtists returns the linked artists an album page names in its
+// header, with the text between them, such as "A & B". Album rows leave the
+// artist out, so the header is the only place that names it.
+func albumHeaderArtists(root any) []BylinePart {
+	header := responsiveBrowseHeader(root)
+	if header == nil {
+		object, _ := root.(*jsonObject)
+		if outer, ok := object.get("header").(*jsonObject); ok && len(outer.members) > 0 {
+			header, _ = outer.members[0].value.(*jsonObject)
+		}
+	}
+	for _, key := range []string{"straplineTextOne", "subtitle"} {
+		source := header.get(key)
+		parts := bylineParts(source, len(rendererText(source)))
+		first, last := -1, -1
+		for i, part := range parts {
+			if part.Target().Kind == TargetArtist {
+				if first < 0 {
+					first = i
+				}
+				last = i
+			}
+		}
+		if first >= 0 {
+			return parts[first : last+1]
+		}
+	}
+	return nil
+}
+
+// creditAlbumTracks gives the album's artists and the album itself to every
+// track whose row names no credits, so the player can link to them. It leaves
+// the subtitle empty: the album page would show it under every track.
+func creditAlbumTracks(result *BrowseResult, artists []BylinePart, albumID string) {
+	if len(artists) == 0 {
+		return
+	}
+	var names []string
+	for _, part := range artists {
+		if part.Target().Kind == TargetArtist {
+			names = append(names, strings.TrimSpace(part.Text))
+		}
+	}
+	parts := slices.Clip(artists)
+	if result.Title != "" {
+		parts = append(parts, BylinePart{Text: " • "}, BylinePart{Text: result.Title, BrowseID: albumID})
+	}
+	credit := func(items []MusicItem) {
+		for i := range items {
+			item := &items[i]
+			if !item.IsTrack() || item.Byline != nil || item.Artist != "" || item.Subtitle != "" {
+				continue
+			}
+			item.Byline = &TrackByline{Parts: parts}
+			item.setCredits(names, result.Title)
+		}
+	}
+	credit(result.Items)
+	for i := range result.Sections {
+		credit(result.Sections[i].Items)
+	}
 }
 
 func (c *Client) GetPlaylist(ctx context.Context, playlistID string) (*BrowseResult, error) {

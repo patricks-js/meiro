@@ -24,8 +24,6 @@ type songOptions struct {
 	directQueue bool
 	source      string
 	compact     bool
-	calls       rowCalls
-	callsSet    bool
 	rowKey      string
 	row         int
 	// live gives the track and queue of a page's row as they are when it is
@@ -57,35 +55,6 @@ func newRowCalls(item youtube.MusicItem, key, list string) rowCalls {
 	return calls
 }
 
-type queueCallKey struct {
-	videoID, title string
-	position       int
-	row            int
-}
-
-type queueRowView struct {
-	calls  rowCalls
-	rowKey string
-}
-
-const queueViewsKept = 64
-
-func (a *app) queueRowCalls(item youtube.MusicItem, o songOptions, row int) (rowCalls, string) {
-	key := queueCallKey{item.VideoID, item.Title, o.position, row}
-	if view, ok := a.nowPlaying.queueViews[key]; ok {
-		return view.calls, view.rowKey
-	}
-	if len(a.nowPlaying.queueViews) >= queueViewsKept {
-		clear(a.nowPlaying.queueViews)
-	}
-	if a.nowPlaying.queueViews == nil {
-		a.nowPlaying.queueViews = make(map[queueCallKey]queueRowView, 32)
-	}
-	view := queueRowView{calls: newRowCalls(item, songKey(item, o), o.list), rowKey: queueRowKey(&a.queue, row)}
-	a.nowPlaying.queueViews[key] = view
-	return view.calls, view.rowKey
-}
-
 func songKey(item youtube.MusicItem, o songOptions) string {
 	return itemKey("song", item) + "\x00" + strconv.Itoa(o.number) + "\x00" + o.list + "#" + strconv.Itoa(o.position)
 }
@@ -108,10 +77,7 @@ func (a *app) songRow(item youtube.MusicItem, queue []youtube.MusicItem, o songO
 	if o.list == queueList && rowKey == "" {
 		rowKey = queueRowKey(&a.queue, o.row)
 	}
-	calls := o.calls
-	if !o.callsSet {
-		calls = newRowCalls(item, songKey(item, o), o.list)
-	}
+	calls := newRowCalls(item, songKey(item, o), o.list)
 	key := calls.key
 	// What changes while the row stays: it is bound, not remade.
 	now := func() songOptions {
@@ -159,7 +125,7 @@ func (a *app) songRow(item youtube.MusicItem, queue []youtube.MusicItem, o songO
 	})
 	hov := func() bool { return pointerIn.Get() || heldHover.Get() && menuOpened.Get() }
 
-	radius := c.Theme().Radius
+	radius := ui.Untrack(func() float32 { return c.Theme().Radius })
 	height, artSize, padding, gap, iconSize := float32(rowHeight), float32(48), float32(8), float32(12), float32(24)
 	titleRole, subtitleRole := m3.BodyLarge, m3.BodyMedium
 	artPixels := 128

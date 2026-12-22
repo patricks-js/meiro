@@ -50,12 +50,11 @@ type nowPlayingState struct {
 	// queueCursorRev counts the moves of queueSelectionCursor, for a row to
 	// follow it.
 	queueCursorRev *ui.Signal[int]
-	// queueFollow is the song the queue list last scrolled to, "" to scroll
-	// to the one playing again.
-	queueFollow *ui.Signal[string]
+	// queueFollow counts the edits of the queue, after which each queue list
+	// scrolls to the song playing again.
+	queueFollow *ui.Signal[int]
 	// queueDrops counts the drops of dragged rows, which make the rows anew.
 	queueDrops       *ui.Signal[int]
-	queueViews       map[queueCallKey]queueRowView
 	cover            coverState
 	volumePopup      *ui.Signal[bool]
 	queuePopup       *ui.Signal[bool]
@@ -538,56 +537,56 @@ type queueRef struct {
 	drops int
 }
 
-// queueItem is a row of the queue list: its place and its key.
-type queueItem struct {
-	row int
-	key string
-}
-
 // queueCountKey tells two entries of a song queued twice apart.
-type queueCountKey struct {
-	videoID string
-	id      any
+type queueCountKey struct{ videoID, id string }
+
+// queueRows are the keys of the queue's rows in order, and the row of each.
+type queueRows struct {
+	keys []string
+	row  map[string]int
+	refs []queueRef
 }
 
-// queueItems are the rows of the queue with their keys, the same as
-// queueRowKey gives them, made in one pass.
-func (a *app) queueItems() []queueItem {
-	q := &a.queue
-	keys := make([]string, len(q.items()))
-	seen := make(map[queueCountKey]int, len(q.items()))
-	for i, item := range q.items() {
-		ck := queueCountKey{item.VideoID, item.ID}
-		keys[i] = itemKey("queue", item) + "#" + strconv.Itoa(seen[ck])
-		seen[ck]++
-	}
-	items := make([]queueItem, q.rows())
-	for row := range items {
-		if q.isDivider(row) {
-			items[row] = queueItem{row, "queue-recommendations"}
-			continue
+// items are the items of a queue list. The lists share them until the queue
+// changes: MyGo 1.0.0-beta.14 holds on to a list whose rows can be dragged
+// after it is gone (egoist/mygo#4133), and so to its items.
+func (r *queueRows) items(drops int) []queueRef {
+	if len(r.refs) != len(r.keys) || len(r.refs) > 0 && r.refs[0].drops != drops {
+		r.refs = make([]queueRef, len(r.keys))
+		for i, key := range r.keys {
+			r.refs[i] = queueRef{key, drops}
 		}
-		index, _ := q.trackAt(row)
-		items[row] = queueItem{row, keys[index]}
 	}
-	return items
+	return r.refs
+}
+
+// rowKeys are the rows of the queue as it stands. A song queued twice is told
+// apart by which time it comes, not by its place, so a row keeps its key as
+// others around it move.
+func (q *queue) rowKeys() *queueRows {
+	if q.listed != nil {
+		return q.listed
+	}
+	n := q.rows()
+	rows := &queueRows{keys: make([]string, n), row: make(map[string]int, n)}
+	seen := make(map[queueCountKey]int, n)
+	for row := range n {
+		key := "queue-recommendations"
+		if index, ok := q.trackAt(row); ok {
+			item := &q.items()[index]
+			count := queueCountKey{item.VideoID, item.ID}
+			key = itemKey("queue", *item) + "#" + strconv.Itoa(seen[count])
+			seen[count]++
+		}
+		rows.keys[row], rows.row[key] = key, row
+	}
+	q.listed = rows
+	return rows
 }
 
 func queueRowKey(q *queue, row int) string {
-	if q.isDivider(row) {
-		return "queue-recommendations"
-	}
-	if index, ok := q.trackAt(row); ok {
-		// A song queued twice is told apart by which time it comes, not by
-		// its place, so a row keeps its key as others around it move.
-		item := q.at(index)
-		same := 0
-		for _, before := range q.items()[:index] {
-			if before.VideoID == item.VideoID && before.ID == item.ID {
-				same++
-			}
-		}
-		return itemKey("queue", item) + "#" + strconv.Itoa(same)
+	if keys := q.rowKeys().keys; row >= 0 && row < len(keys) {
+		return keys[row]
 	}
 	return ""
 }
@@ -688,13 +687,7 @@ func (a *app) queueList(compact, fade bool) {
 	// which they follow as they glide, not by being made again.
 	refs := ui.NewMemoFunc(func() []queueRef {
 		q.st.Get()
-		drops := np.queueDrops.Get()
-		its := a.queueItems()
-		out := make([]queueRef, len(its))
-		for i, it := range its {
-			out[i] = queueRef{it.key, drops}
-		}
-		return out
+		return q.rowKeys().items(np.queueDrops.Get())
 	}, func(x, y []queueRef) bool { return slices.Equal(x, y) })
 	cursor := ui.NewSignal("")
 	listBottomPadding := float32(16)
@@ -704,12 +697,8 @@ func (a *app) queueList(compact, fade bool) {
 	rowOf := func(key string) (int, bool) {
 		// From the queue as it is: a memo may not have caught up with an edit
 		// just made.
-		for _, it := range a.queueItems() {
-			if it.key == key {
-				return it.row, true
-			}
-		}
-		return 0, false
+		row, ok := q.rowKeys().row[key]
+		return row, ok
 	}
 	buildList := func() *ui.ListElement[queueRef, string] {
 		return ui.List(refs, func(it queueRef) string { return it.key }, func(it queueRef, _ ui.ListRow) {
@@ -727,9 +716,7 @@ func (a *app) queueList(compact, fade bool) {
 				})
 				return
 			}
-			o := songOptions{directQueue: true, source: q.source(), list: "queue", position: index, row: row, compact: compact}
-			o.calls, o.rowKey = a.queueRowCalls(q.at(index), o, row)
-			o.callsSet = true
+			o := songOptions{directQueue: true, source: q.source(), list: "queue", position: index, row: row, rowKey: it.key, compact: compact}
 			o.place = func() (int, int) {
 				row, _ := rowOf(it.key)
 				index, _ := q.trackAt(row)
@@ -816,23 +803,25 @@ func (a *app) queueList(compact, fade bool) {
 			a.menu.show(songKey(q.at(index), songOptions{list: "queue", position: index}), false, 0, 0)
 		}
 	}))
+	// last is per list: the mini player and the main window each have one.
+	var last followKey
 	follow := func() {
-		if np.queueFollow.Peek() != a.current.Peek().VideoID {
-			np.queueFollow.Set(a.current.Peek().VideoID)
+		key := followKey{a.current.Peek().VideoID, np.queueFollow.Peek()}
+		if last != key {
+			last = key
 			list.ScrollTo(q.rowOf(q.index()), s.Start)
 		}
 	}
 	ui.Watch(func() followKey {
-		return followKey{a.current.Get().VideoID, q.playing.Get(), np.queueFollow.Get()}
+		return followKey{a.current.Get().VideoID, np.queueFollow.Get()}
 	}, func(_, _ followKey) { follow() })
 }
 
-// followKey is what makes the queue list scroll to the song playing: the
-// song, its place, and queueFollow, which an edit of the queue clears.
+// followKey is what makes a queue list scroll to the song playing: another
+// song, or an edit of the queue.
 type followKey struct {
 	videoID  string
-	index    int
-	followed string
+	followed int
 }
 
 // relatedKey decides what the related tab shows.

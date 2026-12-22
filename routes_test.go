@@ -1,53 +1,86 @@
 package main
 
 import (
+	"strconv"
 	"testing"
 
+	"pgregory.net/rapid"
+
+	"github.com/elianiva/meiro/internal/lru"
 	"github.com/elianiva/meiro/youtube"
 )
 
 func TestRouteTableIsComplete(t *testing.T) {
-	seen := map[routeID]bool{}
-	patterns := map[string]bool{}
+	seen, patterns := map[routeID]bool{}, map[string]bool{}
 	for _, r := range routes {
-		if seen[r.id] {
-			t.Errorf("route %d is listed twice", r.id)
-		}
-		if patterns[r.pattern] {
-			t.Errorf("pattern %s is listed twice", r.pattern)
+		if seen[r.id] || patterns[r.pattern] || (r.heading == nil && !r.isDetail()) {
+			t.Fatalf("route %d (%s) is duplicated or has no heading", r.id, r.pattern)
 		}
 		seen[r.id], patterns[r.pattern] = true, true
-		if r.heading == nil && !r.isDetail() {
-			t.Errorf("%s has no heading", r.pattern)
-		}
-		id := ""
-		if r.isDetail() {
-			id = "MPREb a/b"
-		}
-		got, gotID := matchRoute(r.path(id))
-		if got.id != r.id || gotID != id {
-			t.Errorf("%s leads to %s with id %q", r.path(id), got.pattern, gotID)
-		}
 	}
-	for id := routeNotFound + 1; id <= routeArtist; id++ {
-		if !seen[id] {
-			t.Errorf("route %d has no entry in routes", id)
-		}
+	if len(seen) != int(routePodcast) {
+		t.Fatalf("routes list %d ids of %d", len(seen), routePodcast)
 	}
 	for _, kind := range []youtube.TargetKind{youtube.TargetAlbum, youtube.TargetPlaylist, youtube.TargetArtist} {
 		if _, ok := detailRoute(kind); !ok {
-			t.Errorf("target kind %d has no page", kind)
+			t.Fatalf("target kind %d has no page", kind)
 		}
 	}
 }
 
-func TestMatchRouteRejectsWhatNoPageShows(t *testing.T) {
-	for _, path := range []string{"/", "/nowhere", "/album", "/album/", "/album/a/b", "/home/x"} {
-		if r, _ := matchRoute(path); r.id != routeNotFound {
-			t.Errorf("%s matched %s", path, r.pattern)
+func TestRoutesMatchTheirOwnPaths(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		id := rapid.StringOfN(rapid.RuneFrom([]rune("abcXYZ019 _-+/%#?&")), 1, 12, -1).Draw(t, "id")
+		for _, r := range routes {
+			want := ""
+			if r.isDetail() {
+				want = id
+			}
+			for _, path := range []string{r.path(want), r.path(want) + "/"} {
+				if got, gotID := matchRoute(path); got.id != r.id || gotID != want {
+					t.Fatalf("%s matched %s with id %q, want %d %q", path, got.pattern, gotID, r.id, want)
+				}
+			}
 		}
-	}
-	if r, id := matchRoute("/playlist/VLPL1/"); r.id != routePlaylist || id != "VLPL1" {
-		t.Errorf("a trailing slash: %s %q", r.pattern, id)
-	}
+	})
+}
+
+func TestPathsNoRouteNamesAreRejected(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		tail := rapid.StringOfN(rapid.RuneFrom([]rune("abcXYZ019_- ")), 1, 10, -1).Draw(t, "tail")
+		if r, _ := matchRoute(rapid.SampledFrom([]string{"/x" + tail, "/home/" + tail, "/album/" + tail + "/" + tail, "/album/", "/"}).Draw(t, "path")); r.id != routeNotFound {
+			t.Fatalf("a path no route names matched %s", r.pattern)
+		}
+	})
+}
+
+func TestCachedPagesStayWithinTheirBudget(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		a := &app{pages: lru.New[string, *pageData](pageCacheLimit)}
+		size := rapid.OneOf(rapid.IntRange(0, 300), rapid.IntRange(pageCacheSongs/3, pageCacheSongs*2))
+		var visited []int
+		for i, songs := range rapid.SliceOfN(size, 1, 30).Draw(t, "songs") {
+			page, inShelf := newPageData(), rapid.IntRange(0, songs).Draw(t, "inShelf")
+			page.feed.items = make([]youtube.MusicItem, songs-inShelf)
+			page.feed.sections = []youtube.MusicSection{{Items: make([]youtube.MusicItem, inShelf)}}
+			a.keepPage(strconv.Itoa(i), page)
+			visited = append(visited, songs)
+			// The pages kept are the last ones, as many as fit, and always the last.
+			want, total := 0, 0
+			for want < min(len(visited), pageCacheLimit) {
+				if total += visited[len(visited)-1-want]; total > pageCacheSongs && want > 0 {
+					break
+				}
+				want++
+			}
+			if a.pages.Len() != want {
+				t.Fatalf("after pages of %v songs the cache holds %d, want %d", visited, a.pages.Len(), want)
+			}
+			for back := range want {
+				if _, ok := a.pages.Peek(strconv.Itoa(i - back)); !ok {
+					t.Fatalf("after pages of %v songs page %d is gone", visited, i-back)
+				}
+			}
+		}
+	})
 }

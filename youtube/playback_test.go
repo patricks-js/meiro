@@ -2,104 +2,212 @@ package youtube
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
-	"net/http/httptest"
-	"sync/atomic"
+	"net/url"
+	"slices"
+	"strings"
 	"testing"
-	"time"
+
+	"pgregory.net/rapid"
 )
 
-func TestParseLoudnessPrefersPerceptualWhenIntegratedLoudnessIsZero(t *testing.T) {
-	raw := json.RawMessage(`{"playerConfig":{"audioConfig":{"loudnessDb":0,"perceptualLoudnessDb":-12.5}}}`)
-	got, err := parseLoudness(raw)
-	if err != nil || got.LoudnessDB != -12.5 {
-		t.Fatalf("parseLoudness() = %#v, %v; want -12.5, nil", got, err)
-	}
-}
-
-func TestParseLoudnessRejectsUnavailableOrMalformedResponses(t *testing.T) {
-	for _, raw := range []json.RawMessage{
-		json.RawMessage(`{"playabilityStatus":{"status":"UNPLAYABLE"}}`),
-		json.RawMessage(`{"playerConfig":{"audioConfig":{}}}`),
-		json.RawMessage(`{"streamingData":{"formats":[{"audioTrack":{"loudnessDb":9}}]}}`),
-		json.RawMessage(`not json`),
-	} {
-		if got, err := parseLoudness(raw); err == nil || got != (Loudness{}) {
-			t.Errorf("parseLoudness(%s) = %#v, %v; want empty and an error", raw, got, err)
+func TestParseLoudnessReadsMetadataOrRejects(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		status, kind := rapid.SampledFrom([]string{"OK", "UNPLAYABLE", ""}).Draw(t, "status"), rapid.SampledFrom([]string{"full", "missing", "malformed"}).Draw(t, "kind")
+		loud, perceptual := rapid.OneOf(rapid.Just(0), rapid.IntRange(1, 60), rapid.IntRange(-60, -1)).Draw(t, "loud"), rapid.OneOf(rapid.Just(0), rapid.IntRange(1, 60), rapid.IntRange(-60, -1)).Draw(t, "perceptual")
+		body := map[string]string{"full": fmt.Sprintf(`{"playabilityStatus":{"status":%q},"playerConfig":{"audioConfig":{"loudnessDb":%d,"perceptualLoudnessDb":%d}}}`, status, loud, perceptual), "missing": fmt.Sprintf(`{"playabilityStatus":{"status":%q}}`, status), "malformed": `not json`}[kind]
+		got, err := parseLoudness([]byte(body))
+		if kind != "full" {
+			loud, perceptual = 0, 0
 		}
-	}
-}
-
-func TestParseAudioStreamPicksTheBestDirectAudio(t *testing.T) {
-	raw := json.RawMessage(`{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[
-		{"mimeType":"video/mp4; codecs=\"avc1\"","bitrate":900000,"url":"https://v/video","approxDurationMs":"1000"},
-		{"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":130000,"url":"https://v/140","approxDurationMs":"231746"},
-		{"mimeType":"audio/webm; codecs=\"opus\"","bitrate":200000,"signatureCipher":"s=x","approxDurationMs":"231761"},
-		{"mimeType":"audio/webm; codecs=\"opus\"","bitrate":149000,"url":"https://v/251-drc","approxDurationMs":"231761","isDrc":true},
-		{"mimeType":"audio/webm; codecs=\"opus\"","bitrate":160000,"url":"https://v/251-dub","approxDurationMs":"231761","audioTrack":{"audioIsDefault":false}},
-		{"mimeType":"audio/webm; codecs=\"opus\"","bitrate":148000,"url":"https://v/251","approxDurationMs":"231761","audioTrack":{"audioIsDefault":true}},
-		{"mimeType":"audio/webm; codecs=\"opus\"","bitrate":58000,"url":"https://v/250","approxDurationMs":"231761"}]}}`)
-	url, length, err := parseAudioStream(raw)
-	if err != nil || url != "https://v/251" || length != 231761*time.Millisecond {
-		t.Fatalf("parseAudioStream() = %q, %v, %v; want the original-language 148 kb/s opus without DRC, 3m51.761s, nil", url, length, err)
-	}
-}
-
-func TestParseAudioStreamRejectsUnplayableOrCipheredResponses(t *testing.T) {
-	for _, raw := range []json.RawMessage{
-		json.RawMessage(`{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you're not a bot"}}`),
-		json.RawMessage(`{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"mimeType":"audio/webm","bitrate":1,"signatureCipher":"s=x"}]}}`),
-		json.RawMessage(`not json`),
-	} {
-		if url, _, err := parseAudioStream(raw); err == nil || url != "" {
-			t.Errorf("parseAudioStream(%s) = %q, %v; want no URL and an error", raw, url, err)
+		wantErr := kind == "malformed" || status == "UNPLAYABLE" || (loud == 0 && perceptual == 0)
+		want := float64(0)
+		if !wantErr {
+			want = float64(perceptual)
+			if loud != 0 {
+				want = float64(loud)
+			}
 		}
-	}
+		if (err != nil) != wantErr || got.LoudnessDB != want {
+			t.Fatalf("kind=%s status=%q loud=%d perceptual=%d: got %+v, %v; want %v, err=%t", kind, status, loud, perceptual, got, err, want, wantErr)
+		}
+	})
 }
 
-func TestAudioStreamAsksAsAVisitorOfTheVisionOSClient(t *testing.T) {
-	var media string
-	var refuse atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/youtubei/v1/visitor_id":
-			_, _ = w.Write([]byte(`{"responseContext":{"visitorData":"V1"}}`))
-		case "/youtubei/v1/player":
-			var asked struct {
-				Context struct {
-					Client struct{ ClientName, VisitorData string }
+// xtags encodes an audio content tag the way YouTube sends it: a protobuf
+// entry {1: "acont", 2: value} inside the outer list, in unpadded base64url.
+func xtags(value string) string {
+	entry := "\n\x05acont\x12" + string(rune(len(value))) + value
+	return base64.RawURLEncoding.EncodeToString([]byte("\n" + string(rune(len(entry))) + entry))
+}
+
+func TestParseAudioStreamPrefersTheOriginalOpusTrack(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		status := rapid.SampledFrom([]string{"OK", "OK", "OK", "LOGIN_REQUIRED"}).Draw(t, "status")
+		type drawn struct {
+			url, mime, acont   string
+			bitrate, ms, track int
+		}
+		var formats []string
+		var playable []drawn
+		for i := range rapid.IntRange(0, 6).Draw(t, "formats") {
+			f := drawn{
+				url:     fmt.Sprintf("https://v/%d", i),
+				mime:    rapid.SampledFrom([]string{"audio/webm; codecs=\"opus\"", "audio/mp4; codecs=\"mp4a.40.2\"", "video/mp4"}).Draw(t, "mime"),
+				acont:   rapid.SampledFrom([]string{"", "original", "dubbed-auto"}).Draw(t, "acont"),
+				bitrate: rapid.IntRange(0, 300000).Draw(t, "bitrate"),
+				ms:      rapid.IntRange(1, 600000).Draw(t, "ms"),
+				track:   rapid.IntRange(0, 2).Draw(t, "track"),
+			}
+			urlPresent, drc := rapid.IntRange(0, 3).Draw(t, "url") > 0, rapid.IntRange(0, 3).Draw(t, "drc") == 0
+			fields := fmt.Sprintf(`"mimeType":%q,"bitrate":%d,"isDrc":%t,"approxDurationMs":"%d"`, f.mime, f.bitrate, drc, f.ms)
+			if urlPresent {
+				fields += fmt.Sprintf(`,"url":%q`, f.url)
+			}
+			if f.acont != "" {
+				fields += fmt.Sprintf(`,"xtags":%q`, xtags(f.acont))
+			}
+			fields += map[int]string{0: "", 1: `,"audioTrack":{"audioIsDefault":true}`, 2: `,"audioTrack":{"audioIsDefault":false}`}[f.track]
+			formats = append(formats, "{"+fields+"}")
+			if strings.HasPrefix(f.mime, "audio/") && urlPresent && !drc {
+				playable = append(playable, f)
+			}
+		}
+		// The original recording wins, then YouTube's default track, then any.
+		candidates := playable
+		for _, keep := range []func(drawn) bool{
+			func(f drawn) bool { return f.acont == "original" },
+			func(f drawn) bool { return f.track == 1 },
+		} {
+			var kept []drawn
+			for _, f := range playable {
+				if keep(f) {
+					kept = append(kept, f)
 				}
-				VideoID string
 			}
-			_ = json.NewDecoder(r.Body).Decode(&asked)
-			if asked.Context.Client.ClientName != "VISIONOS" || asked.Context.Client.VisitorData != "V1" ||
-				r.Header.Get("X-Goog-Visitor-Id") != "V1" || asked.VideoID != "abc" {
-				_, _ = w.Write([]byte(`{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}`))
-				return
+			if len(kept) > 0 {
+				candidates = kept
+				break
 			}
-			_, _ = fmt.Fprintf(w, `{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[
-				{"mimeType":"audio/webm; codecs=\"opus\"","bitrate":148000,"url":%q,"approxDurationMs":"2000"}]}}`, media)
-		case "/media":
-			if r.Header.Get("Range") != "bytes=0-0" || refuse.Load() {
-				http.Error(w, "forbidden", http.StatusForbidden)
-				return
-			}
-			w.WriteHeader(http.StatusPartialContent)
-		default:
-			http.NotFound(w, r)
 		}
-	}))
-	t.Cleanup(server.Close)
-	media = server.URL + "/media"
-	client := NewClient(Options{BaseURL: server.URL})
-	url, length, err := client.AudioStream(context.Background(), "abc")
-	if err != nil || url != media || length != 2*time.Second {
-		t.Fatalf("AudioStream() = %q, %v, %v; want %s, 2s, nil", url, length, err, media)
-	}
-	refuse.Store(true)
-	if url, _, err := client.AudioStream(context.Background(), "abc"); err == nil {
-		t.Fatalf("AudioStream() = %q, nil with the media server refusing; want an error", url)
-	}
+		// Within them, Opus beats AAC at any bitrate; the first of equals wins.
+		var want *drawn
+		for i, f := range candidates {
+			opus := strings.HasPrefix(f.mime, "audio/webm")
+			if want == nil {
+				want = &candidates[i]
+				continue
+			}
+			wantOpus := strings.HasPrefix(want.mime, "audio/webm")
+			if opus && !wantOpus || opus == wantOpus && f.bitrate > want.bitrate {
+				want = &candidates[i]
+			}
+		}
+		wantURL, wantMS := "", 0
+		if status == "OK" && want != nil {
+			wantURL, wantMS = want.url, want.ms
+		}
+		gotURL, length, err := parseAudioStream([]byte(fmt.Sprintf(`{"playabilityStatus":{"status":%q},"streamingData":{"adaptiveFormats":[%s]}}`, status, strings.Join(formats, ","))), nil)
+		if (err != nil) != (wantURL == "") || gotURL != wantURL || length.Milliseconds() != int64(wantMS) {
+			t.Fatalf("status=%q formats=%s: got %q %dms %v; want %q %dms", status, strings.Join(formats, ","), gotURL, length.Milliseconds(), err, wantURL, wantMS)
+		}
+	})
+}
+
+func TestAudioStreamAsksVisionOSAndProbesMedia(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		suffix := rapid.StringMatching(`[A-Za-z0-9]{1,8}`).Draw(t, "suffix")
+		video, visitor, media, refuse := "vid-"+suffix, "V"+suffix, "https://media.test/m"+suffix, rapid.Bool().Draw(t, "refuse")
+		calls, playerBody, playerVisitor, probeRange := []string{}, "", "", ""
+		client := NewClient(Options{HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls = append(calls, r.URL.Path)
+			data := []byte{}
+			if r.Body != nil {
+				data, _ = io.ReadAll(r.Body)
+			}
+			body := fmt.Sprintf(`{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"mimeType":"audio/webm","bitrate":1,"url":%q,"approxDurationMs":"2000"}]}}`, media)
+			status := http.StatusOK
+			switch r.URL.Path {
+			case "/youtubei/v1/player":
+				playerBody, playerVisitor = string(data), r.Header.Get("X-Goog-Visitor-Id")
+			case "/m" + suffix:
+				probeRange = r.Header.Get("Range")
+				status = http.StatusPartialContent
+				if refuse {
+					status = http.StatusForbidden
+				}
+			case "/youtubei/v1/visitor_id":
+				body = fmt.Sprintf(`{"responseContext":{"visitorData":%q}}`, visitor)
+			}
+			return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		})}})
+		gotURL, length, err := client.AudioStream(context.Background(), video)
+		if (err != nil) != refuse || (!refuse && (gotURL != media || length.Milliseconds() != 2000)) || len(calls) != 3 || calls[0] != "/youtubei/v1/visitor_id" || calls[1] != "/youtubei/v1/player" || calls[2] != "/m"+suffix || playerVisitor != visitor || probeRange != "bytes=0-0" || !strings.Contains(playerBody, `"clientName":"VISIONOS"`) || !strings.Contains(playerBody, fmt.Sprintf(`"videoId":%q`, video)) || !strings.Contains(playerBody, fmt.Sprintf(`"visitorData":%q`, visitor)) {
+			t.Fatalf("refuse=%t got %q %dms %v calls=%v visitor=%q range=%q body=%s", refuse, gotURL, length.Milliseconds(), err, calls, playerVisitor, probeRange, playerBody)
+		}
+	})
+}
+
+// shoutBack solves a challenge by upper-casing the signature and reversing n.
+type shoutBack struct{ sts int }
+
+func (s shoutBack) SignatureTimestamp() int          { return s.sts }
+func (shoutBack) Signature(v string) (string, error) { return strings.ToUpper(v), nil }
+func (shoutBack) N(v string) (string, error) {
+	r := []rune(v)
+	slices.Reverse(r)
+	return string(r), nil
+}
+
+func TestTVAudioStreamSolvesTheSignatureAndN(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		sig, n := rapid.StringMatching(`[a-z0-9]{1,20}`).Draw(t, "sig"), rapid.StringMatching(`[A-Za-z0-9_-]{1,20}`).Draw(t, "n")
+		param, sts := rapid.SampledFrom([]string{"", "sig", "lsig"}).Draw(t, "sp"), rapid.IntRange(10000, 99999).Draw(t, "sts")
+		ciphered := rapid.Bool().Draw(t, "ciphered")
+		media := "https://media.test/m?id=1&n=" + url.QueryEscape(n)
+		format := fmt.Sprintf(`"url":%q`, media)
+		if ciphered {
+			cipher := url.Values{"s": {sig}, "url": {media}}
+			if param != "" {
+				cipher.Set("sp", param)
+			}
+			format = fmt.Sprintf(`"signatureCipher":%q`, cipher.Encode())
+		}
+		reversed := []rune(n)
+		slices.Reverse(reversed)
+		playerBody, probed := "", url.Values(nil)
+		client := NewClient(Options{HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			data := []byte{}
+			if r.Body != nil {
+				data, _ = io.ReadAll(r.Body)
+			}
+			body, status := `{"responseContext":{"visitorData":"V"}}`, http.StatusOK
+			switch r.URL.Path {
+			case "/youtubei/v1/player":
+				playerBody = string(data)
+				body = `{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"mimeType":"audio/webm","bitrate":1,"approxDurationMs":"2000",` + format + `}]}}`
+			case "/m":
+				probed, status = r.URL.Query(), http.StatusPartialContent
+			}
+			return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		})}})
+		got, length, err := client.TVAudioStream(context.Background(), "vid", shoutBack{sts})
+		if err != nil || length.Milliseconds() != 2000 {
+			t.Fatalf("got %q %v %v", got, length, err)
+		}
+		if !strings.Contains(playerBody, `"clientName":"TVHTML5"`) || !strings.Contains(playerBody, fmt.Sprintf(`"signatureTimestamp":%d`, sts)) {
+			t.Fatalf("player request %s lacks the TV client or signature timestamp %d", playerBody, sts)
+		}
+		wantSig := map[bool]string{true: strings.ToUpper(sig)}[ciphered]
+		key := param
+		if key == "" {
+			key = "signature"
+		}
+		if probed.Get("n") != string(reversed) || probed.Get("id") != "1" || probed.Get(key) != wantSig {
+			t.Fatalf("ciphered=%t sp=%q: probed %v; want n=%q %s=%q", ciphered, param, probed, string(reversed), key, wantSig)
+		}
+	})
 }

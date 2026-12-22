@@ -24,6 +24,9 @@ type queue struct {
 	st *ui.Store[queueData]
 	// at is the index of the song playing, for the rows that show it.
 	playing *ui.Memo[int]
+	// listed is the rows of the queue by key, made when asked for and dropped
+	// by the next edit.
+	listed *queueRows
 }
 
 func newQueue() queue {
@@ -31,8 +34,14 @@ func newQueue() queue {
 	return queue{st: st, playing: st.Select(func(d *queueData) int { return d.index })}
 }
 
-// edit runs fn on the queue's data in an Update.
-func (q *queue) edit(fn func(d *queueData)) { q.st.Update(fn) }
+// edit runs fn on the queue's data in an Update. It drops the listed rows
+// before the Update wakes what reads them.
+func (q *queue) edit(fn func(d *queueData)) {
+	q.st.Update(func(d *queueData) {
+		fn(d)
+		q.listed = nil
+	})
+}
 
 // data is the queue's data as it stands, to read, not to write: it shares
 // its slices and maps with the queue.
@@ -104,6 +113,16 @@ func (q *queue) appendPlaylist(items []youtube.MusicItem, shuffle bool) {
 func (q *queue) remove(index int) (removed bool) {
 	q.edit(func(d *queueData) { removed = d.remove(index) })
 	return removed
+}
+
+// removeAll removes the tracks at indices, given from the last to the first,
+// in one edit.
+func (q *queue) removeAll(indices []int) {
+	q.edit(func(d *queueData) {
+		for _, index := range indices {
+			d.remove(index)
+		}
+	})
 }
 
 func (q *queue) dropMarkedAI(exclude func(youtube.MusicItem) bool) (removed bool) {
@@ -241,20 +260,36 @@ func (q *queueData) nextEligible(autoPlay bool, repeat repeatMode, skipDisliked 
 
 func (q *queueData) moveTo(index int) youtube.MusicItem {
 	q.index = index
-	q.recStart = q.firstGeneratedFrom(q.index + 1)
+	q.recStart = q.upcomingRecommendations(q.index)
 	if q.items[index].VideoID == q.playNext {
 		q.playNext = ""
 	}
 	return q.items[index]
 }
 
-func (q *queueData) firstGeneratedFrom(from int) int {
-	for index := max(from, 0); index < len(q.items); index++ {
-		if _, generated := q.generated[q.items[index].VideoID]; generated {
-			return index
+// upcomingRecommendations is where the still-upcoming recommendations start
+// after index: the trailing run of generated tracks, when it reaches past the
+// current track. It is noRecommendations when no recommendation is left
+// ahead, including after a recommendation was played and a chosen track was
+// added behind it, since that chosen track sits at the end of the queue and
+// not under the divider.
+func (q *queueData) upcomingRecommendations(index int) int {
+	start := len(q.items)
+	for start > 0 {
+		if _, generated := q.generated[q.items[start-1].VideoID]; !generated {
+			break
 		}
+		start--
 	}
-	return -1
+	switch {
+	case start == len(q.items):
+		return noRecommendations
+	case start > index:
+		return start
+	case index+1 < len(q.items):
+		return index + 1
+	}
+	return noRecommendations
 }
 
 func (q *queueData) find(videoID string) int {
@@ -293,16 +328,39 @@ func (q *queueData) appendPlaylist(items []youtube.MusicItem, shuffle bool) {
 	if shuffle && len(q.shuffleKept) == 0 {
 		q.shuffleKept = slices.Clone(q.items[:q.limit(false)])
 	}
-	for _, item := range items {
-		position := q.limit(false)
-		if shuffle {
-			q.shuffleKept = append(q.shuffleKept, item)
-			if position > q.index {
-				position = q.index + 1 + rand.IntN(position-q.index)
-			}
-		}
-		q.insertAt(item, position)
+	end := q.limit(false)
+	if shuffle {
+		q.shuffleKept = append(q.shuffleKept, items...)
 	}
+	if shuffle && end > q.index {
+		q.items = slices.Concat(q.items[:q.index+1], shuffleInto(q.items[q.index+1:end], items), q.items[end:])
+	} else {
+		q.items = slices.Insert(q.items, end, items...)
+		if end <= q.index {
+			q.index += len(items)
+		}
+	}
+	if q.hasRecommendations() {
+		q.recStart += len(items)
+	}
+}
+
+// shuffleInto returns queued, in its order, with added at random places in
+// random order: every way to do so is as likely as any other, as if each
+// were inserted at a random place in turn.
+func shuffleInto(queued, added []youtube.MusicItem) []youtube.MusicItem {
+	added = slices.Clone(added)
+	rand.Shuffle(len(added), func(i, j int) { added[i], added[j] = added[j], added[i] })
+	out := make([]youtube.MusicItem, 0, len(queued)+len(added))
+	for len(queued) > 0 && len(added) > 0 {
+		from := &queued
+		if rand.IntN(len(queued)+len(added)) < len(added) {
+			from = &added
+		}
+		out = append(out, (*from)[0])
+		*from = (*from)[1:]
+	}
+	return append(append(out, queued...), added...)
 }
 
 func (q *queueData) insertAt(item youtube.MusicItem, position int) {
@@ -329,14 +387,9 @@ func (q *queueData) remove(index int) bool {
 		q.playNext = ""
 	}
 	delete(q.generated, id)
-	if q.hasRecommendations() {
-		if index < q.recStart {
-			q.recStart--
-		}
-		if q.recStart >= len(q.items) {
-			q.recStart = noRecommendations
-		}
-	}
+	// Removing a chosen track can join the recommendations around it into
+	// one trailing run, so find where they start again.
+	q.recStart = q.upcomingRecommendations(q.index)
 	return true
 }
 
@@ -513,21 +566,24 @@ func (q *queueData) restoreQueue() {
 	if q.index >= 0 && q.index < limit {
 		playing = q.items[q.index].VideoID
 	}
-	left := slices.Clone(q.items[:limit])
+	// places are where each song still is in the shuffled queue, first to last.
+	places := make(map[string][]int, limit)
+	for i, queued := range q.items[:limit] {
+		places[queued.VideoID] = append(places[queued.VideoID], i)
+	}
 	ordered := make([]youtube.MusicItem, 0, limit)
-	take := func(want youtube.MusicItem) {
-		for i, queued := range left {
-			if queued.VideoID == want.VideoID {
-				ordered = append(ordered, queued)
-				left = slices.Delete(left, i, i+1)
-				return
-			}
+	taken := make([]bool, limit)
+	for _, want := range q.shuffleKept {
+		if at := places[want.VideoID]; len(at) > 0 {
+			ordered = append(ordered, q.items[at[0]])
+			taken[at[0]], places[want.VideoID] = true, at[1:]
 		}
 	}
-	for _, item := range q.shuffleKept {
-		take(item)
+	for i, queued := range q.items[:limit] {
+		if !taken[i] {
+			ordered = append(ordered, queued)
+		}
 	}
-	ordered = append(ordered, left...)
 	copy(q.items[:limit], ordered)
 	q.shuffleKept = q.shuffleKept[:0]
 	if playing == "" {
@@ -586,8 +642,27 @@ func (q *queueData) moveRows(rows []int, to int) bool {
 	if q.index < 0 || q.index >= len(q.items) {
 		return false
 	}
+	if q.hasDivider() {
+		// The recommendations stay the rows under the divider: a drag of
+		// chosen rows stops at the divider and a drag of recommendations
+		// starts there, so neither side is left holding the other's rows.
+		generated := 0
+		for _, index := range indices {
+			if _, ok := q.generated[q.items[index].VideoID]; ok {
+				generated++
+			}
+		}
+		switch {
+		case generated == 0 && toIndex > q.recStart:
+			toIndex = q.recStart
+		case generated == len(indices) && toIndex < q.recStart:
+			toIndex = q.recStart
+		case generated != 0 && generated != len(indices):
+			return false
+		}
+	}
 	q.items, q.index = reorder(q.items, indices, toIndex, q.index)
-	q.recStart = q.firstGeneratedFrom(q.index + 1)
+	q.recStart = q.upcomingRecommendations(q.index)
 	return true
 }
 

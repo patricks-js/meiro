@@ -22,9 +22,14 @@ type resolveTrace struct {
 	Signed      bool
 	URL         string
 	DirectError string
+	Player      string
+	SolvedError string
 	Elapsed     time.Duration
 	Run         ytdlp.Run
 }
+
+// viaVisionOS reports whether the URL came from the VisionOS client.
+func (t resolveTrace) viaVisionOS() bool { return t.Source == directSource }
 
 const traceLimit = 16
 
@@ -100,11 +105,13 @@ func (a *app) playbackDetails() []detailRow {
 		add("Source", trace.Source)
 		add("Resolved in", trace.Elapsed.Round(time.Millisecond).String())
 		if trace.Signed {
-			add("Account", "Signed in, cookies sent to yt-dlp")
+			add("Account", "Signed in")
 		} else {
 			add("Account", "Anonymous")
 		}
 		add("Player request failed", trace.DirectError)
+		add("Player JS", trace.Player)
+		add("Solving failed", trace.SolvedError)
 		if trace.Run.Args != nil {
 			add("yt-dlp", strings.Join(trace.Run.Args, " "))
 			add("JS runtime", trace.Run.JSRuntime)

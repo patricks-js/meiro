@@ -6,6 +6,66 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-22
+
+### Changed
+
+- **Quick picks comes first on Home.** Meiro moves Quick picks, which YouTube Music now calls Song mixes, above Listen again and the other shelves, in the song columns with Play all.
+
+## [0.9.6] - 2026-12-22
+
+### Changed
+
+- **Long queues stay smooth.** Opening, scrolling, and editing a queue of 1,000 songs no longer slows down with its length. A step of scrolling is about 30 times faster, and removing a large selection takes a few milliseconds instead of a visible pause.
+- **Long playlists use less memory and update faster.** A page with thousands of songs no longer rebuilds its list when nothing in it changed, such as when a download moves on.
+- **Turning shuffle off is instant.** Putting a queue of 5,000 songs back in order took over 100 ms and now takes about 2 ms.
+- **Playing uses less CPU.** With the equalizer flat, which is the default, Meiro passes the sound through untouched. With bands set, it does less work than before.
+- **Large playlists no longer pile up in memory.** Meiro keeps recently opened pages for going back, but now limits how many songs they hold in all.
+- **Tracks played as your account start sooner after launch.** Meiro gets YouTube's player ready in the background, so the first track no longer waits up to a second for it. Keeping it ready takes about 16 MB; before, it took about 40 MB once a track needed it.
+- **Newer bundled tools.** Downloads include ffmpeg 9.1 and QuickJS 0.18.0.
+
+### Fixed
+
+- **YouTube Music sessions stay signed in during playback.** Meiro now saves refreshed cookies returned by YouTube Music and yt-dlp, sends the full authorization hashes YouTube expects, keeps browser-imported cookies scoped to YouTube Music, and confirms a background session rejection before signing you out.
+
+- **Disliked songs no longer start playback.** With Auto-skip disliked songs on, the play and shuffle buttons on an artist, album or playlist, the radio started from a menu, and a shelf's Play all no longer open with a song you disliked. Before, only the songs that came after the first one were skipped.
+
+- The mini player's Up next list now opens at the song playing, instead of
+  staying at the top of the queue.
+
+## [0.9.5] - 2026-12-18
+
+### Fixed
+
+- **Tracks play when YouTube asks for a sign-in.** When YouTube answers "Sign in to confirm you're not a bot" or asks for your age, Meiro now asks again as your signed-in account, even with "Audio from account" off. Before, every track was skipped.
+- **Album tracks link to their artist.** When you play from an album or single, the player bar and Now Playing show the artist and the album under the title, and link to their pages, as they do for a song from search. The mini player, the tray tooltip and track notifications show them too.
+
+## [0.9.4] - 2026-12-15
+
+### Added
+
+- **See the time before you seek.** Point at the position bar and a tooltip shows the time under the pointer, in the player bar, Now Playing and the mini player.
+
+### Changed
+
+- **Pull to refresh follows your fingers on a touchpad.** On macOS and Windows precision touchpads, the refresh disc stays while your fingers rest and goes as soon as they lift short of the threshold, instead of after a short wait.
+- **The global shortcut has a name.** On Wayland, the desktop's shortcut dialog and settings show Meiro's play/pause shortcut as "Play or pause" instead of its keys.
+- **Smaller app.** Meiro no longer includes the web engine loader it never used: about 500 KB smaller on Windows, and no WebKit code on macOS and Linux.
+- **Tracks start faster when YouTube holds back the audio link.** Meiro now solves YouTube's challenges itself, in a few milliseconds, instead of running yt-dlp, which took 2 to 6 seconds a track. It prepares each new YouTube player once, with Node.js or the bundled QuickJS, and keeps it, so only the first track after YouTube changes its player waits a few seconds more. yt-dlp is still there when this fails.
+- **Tracks start faster with "Audio from account" on.** Meiro asks for the audio as your account and solves YouTube's challenges itself, instead of running yt-dlp with your cookies for every track. yt-dlp still takes over when this fails.
+- **Opus audio in the original language.** When YouTube offers a track in several formats, Meiro plays the Opus stream before AAC, and plays the original recording before a dubbed track, even when YouTube's default for your region is the dub.
+
+### Fixed
+
+- The Library always shows the New playlist card, so you can make a playlist when your library is empty or only holds songs.
+- Removing a song you added between recommendations moves the divider back above all of them. Before, one recommendation stayed above the divider until the next song started, and a song you added next went in after it.
+- **A track that YouTube stops serving comes back sooner.** When YouTube refuses the audio of a track partway through, Meiro now gets a new link from another source instead of asking for the same kind of link again.
+- **Replayed tracks start sooner.** Meiro keeps a track's audio link until 10 minutes before YouTube says it expires, usually several hours, instead of asking for a new one after 30 minutes.
+- **Space types in text fields again.** Space in the search bar, or any other text field, now types a space instead of doing nothing.
+- **Volume is kept between launches.** Meiro starts at the volume you left it at instead of going back to 70%.
+- A song whose artist has no link keeps its album in the credits.
+- Dragging a song in the queue stops at the recommendations divider, so a song you chose never ends up under it and a recommendation never ends up above it.
+
 ## [0.9.3] - 2026-12-12
 
 ### Changed
@@ -19,7 +79,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **The mouse wheel adjusts the volume.** Scrolling over the volume slider or mute button in the player bar, now playing view, or mini player raises or lowers the volume in 5% steps.
 - **Up next opens as a compact popup from the player bar.** Clicking the Up next button shows the queue in a compact floating island above the bar without leaving the current page; clicking the track info or expand button still opens the full player.
-- **Age-restricted tracks play when signed in.** When an age-restricted track fails to resolve anonymously, Meiro automatically retries with your signed-in account cookies without needing "Play audio as my account" enabled for every song.
 - **Like and dislike from the mini player.** When you are signed in, the mini player shows the heart and thumbs down beside the song, as Now Playing does.
 - **Mini player from the Linux tray.** Click the tray icon to open the same mini player as on macOS and Windows, or choose Mini player from the tray menu on panels where a click opens the menu. Linux trays do not say where their icon is, so your desktop places the window.
 - **Manage your library with AI control.** With AI control on, signed-in users can let local AI clients read library playlists and saved albums, create private playlists, add tracks to private playlists you own, and save collections.

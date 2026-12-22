@@ -109,7 +109,7 @@ func (d *desktop) notify(item youtube.MusicItem, icon []byte) {
 	n := mygo.NewNotification(mygo.NotificationOptions{
 		ID:    "now-playing",
 		Title: item.Title,
-		Body:  item.Subtitle,
+		Body:  shownSubtitle(item),
 		Group: "now-playing",
 		Image: icon,
 	})
@@ -142,7 +142,10 @@ func (d *desktop) setShortcut(on bool, toggle func()) bool {
 	if mygo.GlobalShortcut.IsRegistered(toggleShortcut) {
 		return true
 	}
-	if err := mygo.GlobalShortcut.Register(toggleShortcut, toggle); err != nil {
+	// Desktops that bind shortcuts for apps, as Wayland's portal, show the
+	// description and keep the user's keys by the ID.
+	options := mygo.GlobalShortcutOptions{ID: "play-pause", Description: "Play or pause"}
+	if err := mygo.GlobalShortcut.RegisterWith(toggleShortcut, options, toggle); err != nil {
 		log.Printf("registering the global shortcut: %v", err)
 		return false
 	}
@@ -462,13 +465,14 @@ func (a *app) answerClose(toTray, remember bool) bool {
 }
 
 func (a *app) trayTip() string {
-	switch {
-	case a.current.Peek().VideoID == "":
+	item := a.current.Peek()
+	if item.VideoID == "" {
 		return "Meiro"
-	case a.current.Peek().Subtitle != "":
-		return a.current.Peek().Title + " — " + a.current.Peek().Subtitle
 	}
-	return a.current.Peek().Title
+	if line := shownSubtitle(item); line != "" {
+		return item.Title + " — " + line
+	}
+	return item.Title
 }
 
 type deepLinkAction uint8

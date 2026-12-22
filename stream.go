@@ -2,88 +2,191 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/elianiva/meiro/internal/audio"
+	"github.com/elianiva/meiro/internal/playerjs"
 	"github.com/elianiva/meiro/internal/ytdlp"
 	"github.com/elianiva/meiro/youtube"
 )
 
-type ytdlpResolver func(ctx context.Context, videoID, cookie string) (string, time.Duration, ytdlp.Run, error)
+const (
+	directSource = "YouTube player request"
+	solvedSource = "YouTube TV player request, solved by Meiro"
+)
 
-func resolveAudio(client *youtube.Client, auth *audioAuth, traces *resolveTraces) audio.Resolver {
-	return resolveAudioWith(client.AudioStream, ytdlp.Resolve, auth, traces)
-}
-
-func resolveAudioWith(
-	directResolve func(context.Context, string) (string, time.Duration, error),
-	ytdlpResolve ytdlpResolver,
-	auth *audioAuth,
-	traces *resolveTraces,
-) audio.Resolver {
+func resolveAudio(client *youtube.Client, js *playerjs.Solver, auth *audioAuth, traces *resolveTraces, bans *visionOSBans) audio.Resolver {
 	return func(ctx context.Context, videoID string) (string, time.Duration, error) {
 		trace := resolveTrace{VideoID: videoID, Signed: false}
 		started := time.Now()
 		defer func() { trace.Elapsed = time.Since(started); traces.put(trace) }()
-		cookie, always := auth.get()
-		if always && cookie != "" {
-			trace.Source, trace.Signed = "yt-dlp", true
-			url, total, run, err := ytdlpResolve(ctx, videoID, cookie)
-			trace.Run, trace.URL = run, url
+		cookie, signed := auth.get()
+		url, total, err := resolveWith(ctx, videoID, &trace, client, js, cookie, signed, bans)
+		if err == nil || cookie != "" || !needsAccount(err) && !needsAccount(errors.New(trace.SolvedError)) || ctx.Err() != nil {
 			return url, total, err
 		}
-		url, total, err := directResolve(ctx, videoID)
+		// "Audio from account" is off, but YouTube wants a sign-in from this
+		// connection: play this track as the signed-in account anyway.
+		cookie, signed = auth.account()
+		if cookie == "" {
+			return url, total, err
+		}
+		log.Printf("playback: YouTube asked for a sign-in video_id=%s, retrying as the account", videoID)
+		return resolveWith(ctx, videoID, &trace, client, js, cookie, signed, bans)
+	}
+}
+
+func resolveWith(ctx context.Context, videoID string, trace *resolveTrace, client *youtube.Client, js *playerjs.Solver, cookie string, signed *youtube.Client, bans *visionOSBans) (string, time.Duration, error) {
+	trace.Signed, trace.DirectError, trace.SolvedError = false, "", ""
+	playback := client
+	if cookie != "" {
+		trace.Signed = true
+		if signed != nil {
+			playback = signed
+		}
+	}
+	switch {
+	case cookie != "":
+		// The VisionOS client cannot ask as an account, so a signed-in
+		// track starts with the TV player as its account.
+	case bans.banned(videoID):
+		trace.DirectError = "skipped: googlevideo refused a VisionOS URL for this track"
+	default:
+		url, total, err := playback.AudioStream(ctx, videoID)
 		if err == nil {
-			trace.Source, trace.URL = "YouTube player request", url
+			trace.Source, trace.URL = directSource, url
 			return url, total, nil
 		}
 		trace.DirectError = err.Error()
 		if ctx.Err() != nil {
 			return "", 0, err
 		}
-		log.Printf("playback: direct resolve failed video_id=%s, trying yt-dlp: %v", videoID, err)
-		trace.Source = "yt-dlp"
-		var run ytdlp.Run
-		url, total, run, err = ytdlpResolve(ctx, videoID, "")
-		if err != nil && ctx.Err() == nil && cookie != "" && isAgeRestrictedError(err.Error()) {
-			log.Printf("playback: yt-dlp hit age restriction video_id=%s, retrying with account cookies", videoID)
-			trace.Signed = true
-			url, total, run, err = ytdlpResolve(ctx, videoID, cookie)
-		}
-		trace.Run, trace.URL = run, url
-		return url, total, err
+		log.Printf("playback: direct resolve failed video_id=%s, solving the TV player: %v", videoID, err)
 	}
+	player, err := js.Player(ctx)
+	if err == nil {
+		trace.Player = player.Hash()
+		var url string
+		var total time.Duration
+		if url, total, err = playback.TVAudioStream(ctx, videoID, player); err == nil {
+			trace.Source, trace.URL = solvedSource, url
+			return url, total, nil
+		}
+	}
+	trace.SolvedError = err.Error()
+	if ctx.Err() != nil {
+		return "", 0, err
+	}
+	log.Printf("playback: solved resolve failed video_id=%s signed_in=%t, trying yt-dlp: %v", videoID, trace.Signed, err)
+	trace.Source = "yt-dlp"
+	url, total, run, err := ytdlp.Resolve(ctx, videoID, cookie, func(updated string) {
+		if signed != nil && signed.CookieAuth() != nil {
+			signed.CookieAuth().MergeHeader(updated)
+		}
+	})
+	trace.Run, trace.URL = run, url
+	return url, total, err
 }
 
+const visionOSBanFor = 2 * time.Minute
+
+// visionOSBans keeps a track off the VisionOS client for a while after
+// googlevideo refused a URL from it. The client would hand out the same kind
+// of URL again, so recovery solves the TV player instead.
+type visionOSBans struct {
+	mu    sync.Mutex
+	until map[string]time.Time
+}
+
+func (b *visionOSBans) ban(videoID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := time.Now()
+	for id, until := range b.until {
+		if now.After(until) {
+			delete(b.until, id)
+		}
+	}
+	if b.until == nil {
+		b.until = make(map[string]time.Time)
+	}
+	b.until[videoID] = now.Add(visionOSBanFor)
+}
+
+func (b *visionOSBans) banned(videoID string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	until, ok := b.until[videoID]
+	return ok && time.Now().Before(until)
+}
+
+func refused(failure string) bool {
+	failure = strings.ToLower(failure)
+	return strings.Contains(failure, "server returned 403") || strings.Contains(failure, "403 forbidden")
+}
+
+// audioAuth holds the session that plays audio as the account, when
+// "Audio from account" is on: its cookie for yt-dlp and its client.
 type audioAuth struct {
 	mu     sync.Mutex
 	cookie string
-	always bool
+	client *youtube.Client
+
+	// The signed-in session whatever the setting, for tracks YouTube only
+	// plays to an account.
+	accountCookie string
+	accountClient *youtube.Client
 }
 
-func (s *audioAuth) get() (string, bool) {
+func (s *audioAuth) account() (string, *youtube.Client) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.cookie, s.always
+	if s.accountClient != nil && s.accountClient.CookieAuth() != nil {
+		return s.accountClient.CookieAuth().Cookie(), s.accountClient
+	}
+	return s.accountCookie, s.accountClient
 }
 
-func (s *audioAuth) set(cookie string, always bool) bool {
+func (s *audioAuth) get() (string, *youtube.Client) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	changed := s.cookie != cookie || s.always != always
-	s.cookie, s.always = cookie, always
+	if s.client != nil && s.client.CookieAuth() != nil {
+		return s.client.CookieAuth().Cookie(), s.client
+	}
+	return s.cookie, s.client
+}
+
+func (s *audioAuth) setAccount(cookie string, client *youtube.Client) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.accountCookie, s.accountClient = cookie, client
+}
+
+func (s *audioAuth) set(cookie string, client *youtube.Client) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := s.cookie != cookie || s.client != client
+	s.cookie, s.client = cookie, client
 	return changed
 }
 
 func (a *app) syncAudioAuth() {
-	cookie := ""
-	if s := a.account.session.Peek(); s != nil {
-		cookie = s.cookie
+	cookie, client := "", (*youtube.Client)(nil)
+	s := a.account.session.Peek()
+	if s != nil {
+		a.audioAuth.setAccount(s.cookie, s.client)
+	} else {
+		a.audioAuth.setAccount("", nil)
 	}
-	if a.audioAuth.set(cookie, a.settings.AccountAudio) {
+	if a.settings.AccountAudio && s != nil {
+		cookie, client = s.cookie, s.client
+	}
+	if a.audioAuth.set(cookie, client) {
 		a.streams.Reset()
 	}
 }
@@ -306,6 +409,10 @@ func (a *app) recoverStream(failure string) bool {
 	}
 	a.recoveries++
 	attempt := a.recoveries
+	if trace, ok := a.traces.get(item.VideoID); ok && trace.viaVisionOS() && refused(failure) {
+		log.Printf("playback: googlevideo refused the VisionOS URL video_id=%s, solving the TV player for %s", item.VideoID, visionOSBanFor)
+		a.visionOSBans.ban(item.VideoID)
+	}
 	at := a.player.Position()
 	if attempt == 1 {
 		a.recoveredFrom = at
@@ -411,10 +518,11 @@ func (a *app) offerPremium() {
 		return
 	}
 	hasPremium := a.hasPremium
+	cookie := s.currentCookie()
 	spawn(a, func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		premium, err := hasPremium(ctx, s.cookie)
+		premium, err := hasPremium(ctx, cookie, s.mergeCookies)
 		if err != nil {
 			log.Printf("account: premium check failed: %v", err)
 		}

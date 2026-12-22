@@ -33,6 +33,7 @@ import (
 const (
 	gcPercentForArtworkHeavyHeap = 50
 	freeOSMemoryInterval         = 30 * time.Second
+	playerJSInterval             = 30 * time.Minute
 )
 
 func mcpVersion() string {
@@ -117,6 +118,7 @@ func main() {
 		a.startTicker()
 		a.every(persistInterval, func() { a.update(a.persistPlayback) })
 		a.every(freeOSMemoryInterval, debug.FreeOSMemory)
+		a.every(playerJSInterval, a.preparePlayerJS)
 		a.watchSettings()
 		a.syncMCP()
 		a.watchSession()
@@ -210,29 +212,56 @@ func playerOptions() []player.Option {
 
 const credentialsKey = "credentials-key"
 
+// keychain is the system's secret store as secretfile takes it.
+type keychain struct{ mygo.SecretsModule }
+
+func (k keychain) Set(name string, value []byte) error { return k.SecretsModule.Set(name, value) }
+
 func (a *app) setup() {
 	if directory, err := mygo.App.Path(mygo.PathUserData); err == nil {
 		a.saver.Path = filepath.Join(directory, "settings.json")
 		a.settings = settings.Load(a.saver.Path)
 		a.colorsPath = filepath.Join(directory, "colors.json")
 		a.colors = a.readColors()
-		a.account.creds.store = &secretfile.File{Path: filepath.Join(directory, "cookie.txt"), Keychain: mygo.Secrets, Name: credentialsKey}
+		a.account.creds.store = &secretfile.File{Path: filepath.Join(directory, "cookie.txt"), Keychain: keychain{mygo.Secrets}, Name: credentialsKey}
 		a.historyPath = filepath.Join(directory, "history.json")
 		a.restorePlayback(filepath.Join(directory, "playback.json"))
-		a.openScrobbler(secretfile.File{Path: filepath.Join(directory, "lastfm-session.txt"), Keychain: mygo.Secrets, Name: credentialsKey}, filepath.Join(directory, "lastfm-pending.json"))
-		a.openListenBrainz(secretfile.File{Path: filepath.Join(directory, "listenbrainz-token.txt"), Keychain: mygo.Secrets, Name: credentialsKey}, filepath.Join(directory, "listenbrainz-pending.json"), mygo.App.Version())
+		a.openScrobbler(secretfile.File{Path: filepath.Join(directory, "lastfm-session.txt"), Keychain: keychain{mygo.Secrets}, Name: credentialsKey}, filepath.Join(directory, "lastfm-pending.json"))
+		a.openListenBrainz(secretfile.File{Path: filepath.Join(directory, "listenbrainz-token.txt"), Keychain: keychain{mygo.Secrets}, Name: credentialsKey}, filepath.Join(directory, "listenbrainz-pending.json"), mygo.App.Version())
 		a.openCredits(filepath.Join(directory, "credits.json"))
 		a.openDownloads(filepath.Join(directory, "Downloads"))
 	} else {
 		a.account.signIn.err.Set(err.Error())
 	}
 	a.cacheSongsText = strconv.Itoa(a.settings.CacheSongs)
-	a.volume = a.settings.Volume
-	a.player.SetVolume(playbackVolume(a.volume, 0, false, a.settings.LogVolume))
+	a.restoreVolume()
 	a.loadEQ()
 	a.applyCrossfade()
 	a.openAudioCache()
 	a.openArtworkCache()
+	a.openPlayerJS()
+}
+
+// openPlayerJS gives the solver its directory and gets it ready.
+func (a *app) openPlayerJS() {
+	root, err := mygo.App.Path(mygo.PathCache)
+	if err != nil {
+		return
+	}
+	a.playerJS.UseDir(filepath.Join(root, "Meiro Player JS"))
+	a.run(a.preparePlayerJS)
+}
+
+// preparePlayerJS works ahead on the current YouTube player, so a track that
+// needs its challenges solved waits for neither the rewrite nor the compile.
+// Trimming a new player takes over 100 MB for a moment, which goes back at once.
+func (a *app) preparePlayerJS() {
+	defer debug.FreeOSMemory()
+	ctx, cancel := context.WithTimeout(context.Background(), audio.ResolveTimeout)
+	defer cancel()
+	if err := a.playerJS.Prepare(ctx); err != nil {
+		log.Printf("playerjs: could not prepare the player: %v", err)
+	}
 }
 
 const artworkCacheLimit = 256 << 20

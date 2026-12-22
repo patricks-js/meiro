@@ -51,6 +51,9 @@ type SliderSpec struct {
 	// Off, when set, is a binding that disables the slider while it is true;
 	// it follows in place.
 	Off func() bool
+	// Tip, when set, names the value under the pointer in a tooltip that
+	// follows it along the track, as a seek bar's time.
+	Tip func(v float64) string
 }
 
 func Slider(value *ui.Signal[float64], lo, hi float64, spec SliderSpec) ui.Element {
@@ -86,13 +89,22 @@ func Slider(value *ui.Signal[float64], lo, hi float64, spec SliderSpec) ui.Eleme
 	if spec.Off != nil {
 		s.Disabled(spec.Off)
 	}
+	if spec.Tip != nil && !spec.Vertical {
+		hover := ui.NewSignal(lo)
+		s.OnPointerMove(func(x, _ float32) {
+			// Across the track, inside the padding, as SliderBase maps it.
+			f := (x - pad) / max(s.LayoutBounds().W-2*pad, 1)
+			hover.Set(lo + float64(min(max(f, 0), 1))*(hi-lo))
+		})
+		s.Tooltip(func() string { return spec.Tip(hover.Get()) }).TooltipFollowsPointer(style.Horizontal)
+	}
 
 	down := ui.NewSignal(false)
 	s.OnPress(func(d bool) { down.Set(d) })
 	handleAnim := Animate(func() float32 { return pick(down.Get(), float32(2), 4) }, SpatialFast)
 	// Waving is a plain value: nothing to follow.
 	waveAnim := ui.NewAnimated(pick(spec.Waving, float32(2.4), 0), SpatialDefault.animation())
-	still := c.Preferences().ReduceMotion
+	still := ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 	ui.Effect(func() {
 		if spec.Off != nil {
 			spec.Off()

@@ -167,9 +167,16 @@ const (
 
 const visionOSClient innerTubeClient = "VISIONOS"
 
+const tvClient innerTubeClient = "TVHTML5"
+
 const (
 	visionOSVersion   = "1.02"
 	visionOSUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+)
+
+const (
+	tvVersion   = "5.20260707"
+	tvUserAgent = "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1"
 )
 
 const (
@@ -196,6 +203,8 @@ func (c *Client) executeAs(ctx context.Context, client innerTubeClient, audioOnl
 		clientName, clientID, clientVersion = "ANDROID_MUSIC", "21", androidMusicVersion
 	case visionOSClient:
 		clientName, clientID, clientVersion = "VISIONOS", "101", visionOSVersion
+	case tvClient:
+		clientName, clientID, clientVersion = "TVHTML5", "7", tvVersion
 	}
 	requestContext := c.context()
 	requestContext.Client.ClientName = clientName
@@ -204,6 +213,11 @@ func (c *Client) executeAs(ctx context.Context, client innerTubeClient, audioOnl
 		device := &requestContext.Client
 		device.DeviceMake, device.DeviceModel, device.UserAgent = "Apple", "RealityDevice17,1", visionOSUserAgent
 		device.OSName, device.OSVersion = "visionOS", "26.5.23O471"
+	}
+	if client == tvClient {
+		device := &requestContext.Client
+		device.DeviceMake, device.DeviceModel, device.UserAgent = "Samsung", "UKS9800", tvUserAgent
+		device.OSName, device.OSVersion = "Tizen", "2.4.0"
 	}
 	if c.cookieAuth != nil {
 		requestContext.User = &clientUserContext{OnBehalfOfUser: c.cookieAuth.onBehalfOfUser}
@@ -242,9 +256,15 @@ func (c *Client) executeAs(ctx context.Context, client innerTubeClient, audioOnl
 	if client == visionOSClient {
 		req.Header.Set("User-Agent", visionOSUserAgent)
 	}
+	if client == tvClient {
+		req.Header.Set("User-Agent", tvUserAgent)
+	}
 	origin := parsedURL.Scheme + "://" + parsedURL.Host
 	req.Header.Set("Origin", origin)
 	req.Header.Set("Referer", origin+"/")
+	if c.cookieAuth != nil {
+		req.Header.Set("X-Origin", origin)
+	}
 	req.Header.Set("X-YouTube-Client-Name", clientID)
 	req.Header.Set("X-YouTube-Client-Version", clientVersion)
 	c.setIdentity(req, requestContext.Client.VisitorData)
@@ -265,6 +285,7 @@ func (c *Client) executeAs(ctx context.Context, client innerTubeClient, audioOnl
 		}
 		return nil, responseError(endpoint, resp)
 	}
+	c.absorbCookies(resp)
 	responseBody, err := readBoundedBody(resp.Body, maxResponseBytes, endpoint+" response")
 	if err != nil {
 		return nil, err
@@ -293,12 +314,20 @@ func readEndpoint(endpoint string) bool {
 	return endpoint == "browse" || endpoint == "continuation" || endpoint == "next"
 }
 
+func (c *Client) CookieAuth() *CookieAuth { return c.cookieAuth }
+
+func (c *Client) absorbCookies(resp *http.Response) {
+	if c.cookieAuth != nil {
+		c.cookieAuth.absorb(resp, time.Now())
+	}
+}
+
 func (c *Client) setIdentity(req *http.Request, visitorData string) {
 	if visitorData != "" && c.cookieAuth == nil {
 		req.Header.Set("X-Goog-Visitor-Id", visitorData)
 	}
 	if c.cookieAuth != nil {
-		req.Header.Set("Cookie", c.cookieAuth.cookie)
+		req.Header.Set("Cookie", c.cookieAuth.Cookie())
 		origin := req.URL.Scheme + "://" + req.URL.Host
 		req.Header.Set("Authorization", c.cookieAuth.authorization(time.Now(), origin))
 		req.Header.Set("X-Goog-Authuser", strconv.Itoa(c.cookieAuth.accountIndex))

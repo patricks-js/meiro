@@ -319,9 +319,7 @@ func (a *app) removeSelectedFromQueue() {
 	if len(indices) == 0 {
 		return
 	}
-	for _, index := range indices {
-		a.queue.remove(index)
-	}
+	a.queue.removeAll(indices)
 	a.say(fmt.Sprintf("Removed %d tracks from the queue", len(indices)))
 	a.queueChanged()
 }
@@ -349,7 +347,7 @@ func (a *app) clearUpcoming() {
 
 func (a *app) queueChanged() {
 	a.clearQueueSelection()
-	a.nowPlaying.queueFollow.Set("")
+	a.nowPlaying.queueFollow.Set(a.nowPlaying.queueFollow.Peek() + 1)
 	a.warmNext()
 	a.syncPreload()
 	a.ensureUpNext()
@@ -579,6 +577,14 @@ func (a *app) setVolume(v float64) {
 	a.player.SetVolume(playbackVolume(a.volume, a.loudness, a.loudnessOK.Peek() && a.settings.NormalizeLoudness, a.settings.LogVolume))
 	a.settings.Volume = a.volume
 	a.syncSystemMedia()
+}
+
+// restoreVolume takes the saved volume. The slider's signal must follow,
+// or the slider, as it is made, sets the volume back to what it holds.
+func (a *app) restoreVolume() {
+	a.volume = a.settings.Volume
+	a.vol.Set(a.volume)
+	a.player.SetVolume(playbackVolume(a.volume, 0, false, a.settings.LogVolume))
 }
 
 var playbackSpeeds = []float64{0.5, 0.8, 1, 1.2, 1.5, 1.8, 2, 2.5, 3}
