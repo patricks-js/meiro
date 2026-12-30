@@ -323,12 +323,6 @@ func (a *app) upNextButton() {
 			a.sync()
 		}),
 	})
-	ui.Watch(a.nowPlaying.open.Get, func(open, _ bool) {
-		if open && a.nowPlaying.queuePopup.Peek() {
-			a.nowPlaying.queuePopup.Set(false)
-			a.sync()
-		}
-	})
 	window := ui.Current().Size()
 	ui.PopoverBase(anchor, a.nowPlaying.queuePopup, func(panel ui.Element) {
 		panel.Key("bar-queue-popup").Style(
@@ -534,6 +528,7 @@ func (a *app) playerBar() {
 				a.trackLine(m3.TitleSmall, m3.BodySmall, true).Style(s.Grow(1))
 			})
 			info.OnClick(a.on(func() {
+				a.setQueuePopup(false)
 				a.nowPlaying.open.Set(true)
 				a.nowPlaying.closing.Set(false)
 				a.loadPanel()

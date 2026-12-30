@@ -84,6 +84,9 @@ type detailsState struct {
 }
 
 func (a *app) openPlayer(tab panelTab, queueOnly bool) {
+	// The player bar goes as the player opens, so the popup cannot close
+	// itself and would show again with the bar.
+	a.setQueuePopup(false)
 	a.nowPlaying.navigateToSet = false
 	a.nowPlaying.open.Set(true)
 	a.nowPlaying.closing.Set(false)

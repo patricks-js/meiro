@@ -2035,3 +2035,44 @@ func TestUpNextButtonOpensCompactPopup(t *testing.T) {
 		t.Fatalf("Open the player state: open=%v queuePopup=%v, want open=true queuePopup=false", a.nowPlaying.open.Peek(), a.nowPlaying.queuePopup.Peek())
 	}
 }
+
+func TestUpNextPopupStaysClosedAfterThePlayer(t *testing.T) {
+	rootUICheck(t, func(t *rapid.T, r *rootUIRapidTB) {
+		a, _ := playbackApp(r)
+		items := tracks("a", "b", "c")
+		a.queue.replace(items[0], items, 0, "")
+		a.current.Set(items[0])
+		tt := shortcutTester(r, a, 1200, 700)
+		tt.Frame()
+		tabTo(t, tt, "Up next")
+		tt.Key(0, ui.KeyEnter)
+		tt.Advance(time.Second)
+		must(t, a.nowPlaying.queuePopup.Peek() && tt.HasText("Clear queue"), "Enter on Up next did not open the popup: %q", tt.Texts())
+
+		switch way := rapid.SampledFrom([]string{"keyboard", "keyboard, second button", "mouse", "call"}).Draw(t, "way"); way {
+		case "mouse":
+			click(t, tt, "Open the player")
+		case "call":
+			a.openPlayer(rapid.SampledFrom([]panelTab{tabQueue, tabLyrics, tabRelated}).Draw(t, "tab"), rapid.Bool().Draw(t, "queue only"))
+		default:
+			tabTo(t, tt, "Open the player")
+			if way == "keyboard, second button" {
+				tt.Key(0, ui.KeyTab)
+				tabTo(t, tt, "Open the player")
+			}
+			tt.Key(0, ui.KeyEnter)
+		}
+		tt.Advance(time.Second)
+		must(t, a.nowPlaying.open.Peek(), "the player did not open")
+		must(t, !a.nowPlaying.queuePopup.Peek(), "the popup is still open behind the player")
+		if rapid.Bool().Draw(t, "leave for another page") {
+			tt.Key(ui.Cmd, ui.Key2)
+		} else {
+			tabTo(t, tt, "Close the player")
+			tt.Key(0, ui.KeyEnter)
+		}
+		tt.Advance(time.Second)
+		must(t, !a.nowPlaying.open.Peek(), "the player did not close")
+		must(t, !a.nowPlaying.queuePopup.Peek() && !tt.HasText("Clear queue"), "the Up next popup came back after the player closed: %q", tt.Texts())
+	})
+}
