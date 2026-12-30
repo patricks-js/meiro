@@ -22,11 +22,13 @@ const autoplayQueueLimit = 100
 // belong to the main thread, as a signal's.
 type queue struct {
 	st *ui.Store[queueData]
-	// at is the index of the song playing, for the rows that show it.
+	// playing is the index of the song playing, for the rows that show it.
 	playing *ui.Memo[int]
 	// listed is the rows of the queue by key, made when asked for and dropped
 	// by the next edit.
 	listed *queueRows
+	// edits counts the calls of edit, which every change goes through.
+	edits int
 }
 
 func newQueue() queue {
@@ -40,6 +42,7 @@ func (q *queue) edit(fn func(d *queueData)) {
 	q.st.Update(func(d *queueData) {
 		fn(d)
 		q.listed = nil
+		q.edits++
 	})
 }
 
@@ -47,25 +50,14 @@ func (q *queue) edit(fn func(d *queueData)) {
 // its slices and maps with the queue.
 func (q *queue) data() queueData { return q.st.Peek() }
 
-func (q *queue) len() int                         { return len(q.st.Peek().items) }
-func (q *queue) index() int                       { return q.st.Peek().index }
-func (q *queue) recStart() int                    { return q.st.Peek().recStart }
-func (q *queue) source() string                   { return q.st.Peek().source }
-func (q *queue) items() []youtube.MusicItem       { return q.st.Peek().items }
-func (q *queue) generated() map[string]struct{}   { return q.st.Peek().generated }
-func (q *queue) playNext() string                 { return q.st.Peek().playNext }
-func (q *queue) playlistMore() string             { return q.st.Peek().playlistMore }
-func (q *queue) shuffleKept() []youtube.MusicItem { return q.st.Peek().shuffleKept }
-
-func (q *queue) setItems(items []youtube.MusicItem) { q.edit(func(d *queueData) { d.items = items }) }
-
-func (q *queue) setIndex(index int) { q.edit(func(d *queueData) { d.index = index }) }
-
-func (q *queue) setRecStart(recStart int) { q.edit(func(d *queueData) { d.recStart = recStart }) }
-
+func (q *queue) len() int                     { return len(q.st.Peek().items) }
+func (q *queue) index() int                   { return q.st.Peek().index }
+func (q *queue) recStart() int                { return q.st.Peek().recStart }
+func (q *queue) source() string               { return q.st.Peek().source }
+func (q *queue) items() []youtube.MusicItem   { return q.st.Peek().items }
+func (q *queue) playlistMore() string         { return q.st.Peek().playlistMore }
 func (q *queue) setPlaylistMore(token string) { q.edit(func(d *queueData) { d.playlistMore = token }) }
 
-func (q *queue) hasDivider() bool               { d := q.data(); return d.hasDivider() }
 func (q *queue) current() youtube.MusicItem     { d := q.data(); return d.current() }
 func (q *queue) at(index int) youtube.MusicItem { d := q.data(); return d.at(index) }
 func (q *queue) remaining() int                 { d := q.data(); return d.remaining() }
@@ -75,7 +67,6 @@ func (q *queue) rows() int                      { d := q.data(); return d.rows()
 func (q *queue) isDivider(row int) bool         { d := q.data(); return d.isDivider(row) }
 func (q *queue) trackAt(row int) (int, bool)    { d := q.data(); return d.trackAt(row) }
 func (q *queue) rowOf(index int) int            { d := q.data(); return d.rowOf(index) }
-func (q *queue) mark() queueMark                { d := q.data(); return d.mark() }
 func (q *queue) state(position time.Duration) playstate.State {
 	d := q.data()
 	return d.state(position)
@@ -118,11 +109,7 @@ func (q *queue) remove(index int) (removed bool) {
 // removeAll removes the tracks at indices, given from the last to the first,
 // in one edit.
 func (q *queue) removeAll(indices []int) {
-	q.edit(func(d *queueData) {
-		for _, index := range indices {
-			d.remove(index)
-		}
-	})
+	q.edit(func(d *queueData) { d.removeAll(indices) })
 }
 
 func (q *queue) dropMarkedAI(exclude func(youtube.MusicItem) bool) (removed bool) {
@@ -209,32 +196,13 @@ func (q *queueData) limit(autoPlay bool) int {
 }
 
 func (q *queueData) next(autoPlay bool, repeat repeatMode) (int, bool) {
-	if q.playNext != "" {
-		for i := max(q.index+1, 0); i < len(q.items); i++ {
-			if q.items[i].VideoID == q.playNext {
-				return i, true
-			}
-		}
-	}
-	limit := q.limit(autoPlay)
-	switch {
-	case limit == 0 || q.index >= limit:
-		return 0, false
-	case q.index+1 < limit:
-		return q.index + 1, true
-	case repeat == repeatQueue:
-		return 0, true
-	}
-	return 0, false
+	return q.nextEligible(autoPlay, repeat, false)
 }
 
 func (q *queueData) nextEligible(autoPlay bool, repeat repeatMode, skipDisliked bool) (int, bool) {
-	if !skipDisliked {
-		return q.next(autoPlay, repeat)
-	}
 	if q.playNext != "" {
 		for i := max(q.index+1, 0); i < len(q.items); i++ {
-			if q.items[i].VideoID == q.playNext && q.items[i].Like != youtube.Disliked {
+			if q.items[i].VideoID == q.playNext && (!skipDisliked || q.items[i].Like != youtube.Disliked) {
 				return i, true
 			}
 		}
@@ -244,13 +212,13 @@ func (q *queueData) nextEligible(autoPlay bool, repeat repeatMode, skipDisliked 
 		return 0, false
 	}
 	for i := max(q.index+1, 0); i < limit; i++ {
-		if q.items[i].Like != youtube.Disliked {
+		if !skipDisliked || q.items[i].Like != youtube.Disliked {
 			return i, true
 		}
 	}
 	if repeat == repeatQueue {
 		for i := 0; i <= q.index && i < limit; i++ {
-			if q.items[i].Like != youtube.Disliked {
+			if !skipDisliked || q.items[i].Like != youtube.Disliked {
 				return i, true
 			}
 		}
@@ -374,19 +342,36 @@ func (q *queueData) insertAt(item youtube.MusicItem, position int) {
 	}
 }
 
-func (q *queueData) remove(index int) bool {
-	if index < 0 || index >= len(q.items) || index == q.index {
+func (q *queueData) remove(index int) bool { return q.removeAll([]int{index}) }
+
+// removeAll removes the tracks at indices, given from the last to the first,
+// but not the one playing. Each track that stays moves at most once, however
+// many go.
+func (q *queueData) removeAll(indices []int) bool {
+	// items[:kept] stay, and items[next:] are still to be looked at.
+	kept, next, played := 0, 0, 0
+	for _, index := range slices.Backward(indices) {
+		if index < next || index >= len(q.items) || index == q.index {
+			continue
+		}
+		id := q.items[index].VideoID
+		if id == q.playNext {
+			q.playNext = ""
+		}
+		delete(q.generated, id)
+		if index < q.index {
+			played++
+		}
+		kept += copy(q.items[kept:], q.items[next:index])
+		next = index + 1
+	}
+	if next == 0 {
 		return false
 	}
-	id := q.items[index].VideoID
-	q.items = slices.Delete(q.items, index, index+1)
-	if index < q.index {
-		q.index--
-	}
-	if id == q.playNext {
-		q.playNext = ""
-	}
-	delete(q.generated, id)
+	kept += copy(q.items[kept:], q.items[next:])
+	clear(q.items[kept:]) // so the array does not hold on to what went
+	q.items = q.items[:kept]
+	q.index -= played
 	// Removing a chosen track can join the recommendations around it into
 	// one trailing run, so find where they start again.
 	q.recStart = q.upcomingRecommendations(q.index)
@@ -394,13 +379,16 @@ func (q *queueData) remove(index int) bool {
 }
 
 func (q *queueData) dropMarkedAI(exclude func(youtube.MusicItem) bool) bool {
-	removed := false
+	if exclude == nil {
+		return false
+	}
+	var marked []int
 	for index := len(q.items) - 1; index > q.index; index-- {
-		if exclude != nil && exclude(q.items[index]) {
-			removed = q.remove(index) || removed
+		if exclude(q.items[index]) {
+			marked = append(marked, index)
 		}
 	}
-	return removed
+	return q.removeAll(marked)
 }
 
 func (q *queueData) clearUpcoming() bool {

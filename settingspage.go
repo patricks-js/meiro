@@ -290,14 +290,13 @@ func (a *app) appearanceCard() {
 		a.saveSettings()
 	})
 	a.settingsCard("Appearance", m3.IconPalette, func() {
-		ui.Row().Style(s.Gap(16), s.Align(s.Center)).Children(func() {
-			settingLabel("Theme", "Follow the desktop, or stay light or dark.").Style(s.Grow(1))
-			m3.ButtonGroup("mode", mode, []string{"System", "Light", "Dark"}, nil)
+		settingRow("Theme", "Follow the desktop, or stay light or dark.", func() {
+			m3.ButtonGroup("mode", mode, []string{"System", "Light", "Dark"})
 		})
 
 		ui.Row().Style(s.Gap(16), s.Align(s.Center), s.Wrap(true)).Children(func() {
 			settingLabel("Colour source", "").Style(s.Grow(1))
-			m3.ButtonGroup("colour-source", source, []string{"Fixed", "Artwork", "Matugen"}, nil)
+			m3.ButtonGroup("colour-source", source, []string{"Fixed", "Artwork", "Matugen"})
 		})
 
 		type sourceKey struct{ dynamic, matugen, waiting bool }
@@ -341,7 +340,7 @@ func (a *app) appearanceCard() {
 
 		ui.Row().Style(s.Gap(16), s.Align(s.Center)).Children(func() {
 			settingLabel("Zoom", "Make everything larger or smaller.").Style(s.Grow(1))
-			zoom := func() int { a.t.settings.Get(); return settings.ClampZoom(a.settings.Zoom) }
+			zoom := func() int { a.t.settings.Get(); return a.settings.Zoom }
 			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 				a.hinted(func() {
 					m3.IconButton(m3.IconButtonSpec{
@@ -378,9 +377,7 @@ func (a *app) hueSlider(th *m3.Theme) {
 	ui.Watch(value.Get, func(v, _ float64) {
 		if first {
 			first = false
-			if v == hue {
-				return
-			}
+			return
 		}
 		if h, ok := seedHue(); ok && h == v && !a.settings.Dynamic && !a.settings.Matugen {
 			return
@@ -464,12 +461,8 @@ func (a *app) soundCard() {
 	bands := make([]*ui.Signal[float64], player.EQBandCount)
 	for i := range bands {
 		bands[i] = settingSignal(a, func() float64 {
-			if i < len(a.settings.EQBands) {
-				return a.settings.EQBands[i]
-			}
-			return 0
+			return a.settings.EQBands[i]
 		}, func(v float64) {
-			a.normalizeEQBands()
 			a.settings.EQBands[i] = v
 			if a.eqApplied[i] != v {
 				copy(a.eqApplied[:], a.settings.EQBands)
@@ -545,7 +538,7 @@ func (a *app) crossfadeCard() {
 		a.applyCrossfade()
 		a.saveSettings()
 	})
-	seconds := settingSignal(a, func() float64 { return float64(settings.ClampCrossfade(a.settings.CrossfadeSeconds)) }, func(v float64) {
+	seconds := settingSignal(a, func() float64 { return float64(a.settings.CrossfadeSeconds) }, func(v float64) {
 		a.settings.CrossfadeSeconds = int(math.Round(v))
 		a.applyCrossfade()
 		a.saveSettings()
@@ -558,7 +551,7 @@ func (a *app) crossfadeCard() {
 				Label: "Crossfade duration", Thickness: 16, Key: "crossfade-seconds",
 				Off: func() bool { a.t.settings.Get(); return !a.settings.Crossfade },
 			}).Style(s.Grow(1))
-			boundText(m3.TitleMedium, func() string { return strconv.Itoa(settings.ClampCrossfade(int(math.Round(seconds.Get())))) + " s" }, sc.OnSurface).
+			boundText(m3.TitleMedium, func() string { return strconv.Itoa(int(math.Round(seconds.Get()))) + " s" }, sc.OnSurface).
 				Style(s.Width(48), s.Shrink(0), s.TextAlign(s.End), s.FontWeight(s.Weight(m3.TitleMedium.Emphasis)))
 		})
 	})
@@ -827,7 +820,7 @@ func (a *app) desktopCard() {
 					})
 					ui.Row().Style(s.Gap(16), s.Align(s.Center), s.Padding(8, 0)).Children(func() {
 						settingLabel("Tray icon", "Choose which icon appears in the system tray; the O mark is more subtle.").Style(s.Grow(1))
-						m3.ButtonGroup("tray-mark", mark, []string{"Wordmark", "O mark"}, nil)
+						m3.ButtonGroup("tray-mark", mark, []string{"Wordmark", "O mark"})
 					})
 				}
 				a.desktopSwitch("Close to tray", "Closing the window keeps Meiro running in the tray instead of quitting.",

@@ -12,14 +12,14 @@ import (
 )
 
 type Lyrics struct {
-	Description string      `json:"description,omitempty"`
-	Footer      string      `json:"footer,omitempty"`
-	Timed       []TimedLine `json:"timed,omitempty"`
+	Description string
+	Footer      string
+	Timed       []TimedLine
 }
 
 type TimedLine struct {
-	Start time.Duration `json:"start"`
-	Text  string        `json:"text"`
+	Start time.Duration
+	Text  string
 }
 
 func (c *Client) GetLyrics(ctx context.Context, videoID string) (*Lyrics, error) {
@@ -50,38 +50,20 @@ func (c *Client) GetLyrics(ctx context.Context, videoID string) (*Lyrics, error)
 }
 
 func parseTimedLyrics(root any) []TimedLine {
-	var walk func(any) []TimedLine
-	walk = func(value any) []TimedLine {
-		switch node := value.(type) {
-		case []any:
-			for _, child := range node {
-				if lines := walk(child); lines != nil {
-					return lines
-				}
-			}
-		case *jsonObject:
-			if data, ok := node.get("timedLyricsData").([]any); ok {
-				var lines []TimedLine
-				for _, item := range data {
-					entry, _ := item.(*jsonObject)
-					cue, _ := entry.get("cueRange").(*jsonObject)
-					text, _ := entry.get("lyricLine").(string)
-					start, ok := milliseconds(cue.get("startTimeMilliseconds"))
-					if ok {
-						lines = append(lines, TimedLine{Start: start, Text: strings.TrimSpace(text)})
-					}
-				}
-				return lines
-			}
-			for _, member := range node.members {
-				if lines := walk(member.value); lines != nil {
-					return lines
-				}
+	var lines []TimedLine
+	firstMatch(root, func(node *jsonObject) bool {
+		data, _ := node.get("timedLyricsData").([]any)
+		for _, item := range data {
+			entry, _ := item.(*jsonObject)
+			cue, _ := entry.get("cueRange").(*jsonObject)
+			text, _ := entry.get("lyricLine").(string)
+			if start, ok := milliseconds(cue.get("startTimeMilliseconds")); ok {
+				lines = append(lines, TimedLine{Start: start, Text: strings.TrimSpace(text)})
 			}
 		}
-		return nil
-	}
-	return walk(root)
+		return len(lines) > 0
+	})
+	return lines
 }
 
 func milliseconds(value any) (time.Duration, bool) {
@@ -96,19 +78,19 @@ func milliseconds(value any) (time.Duration, bool) {
 }
 
 type EpisodeDetails struct {
-	Strapline     string           `json:"strapline,omitempty"`
-	Title         string           `json:"title,omitempty"`
-	Show          string           `json:"show,omitempty"`
-	ShowID        string           `json:"showId,omitempty"`
-	ShowThumbnail string           `json:"showThumbnail,omitempty"`
-	Description   []DescriptionRun `json:"description,omitempty"`
+	Strapline     string
+	Title         string
+	Show          string
+	ShowID        string
+	ShowThumbnail string
+	Description   []DescriptionRun
 }
 
 type DescriptionRun struct {
-	Text      string        `json:"text"`
-	URL       string        `json:"url,omitempty"`
-	At        time.Duration `json:"at,omitempty"`
-	Timestamp bool          `json:"timestamp,omitempty"`
+	Text      string
+	URL       string
+	At        time.Duration
+	Timestamp bool
 }
 
 func (c *Client) GetEpisodeDetails(ctx context.Context, videoID string) (*EpisodeDetails, error) {
@@ -154,7 +136,7 @@ func (c *Client) GetRelated(ctx context.Context, videoID string) (*BrowseResult,
 	if err != nil {
 		return nil, err
 	}
-	return c.newBrowseResult(raw), nil
+	return browseResult(decodeResponse(raw)), nil
 }
 
 func (c *Client) getTrackTab(ctx context.Context, videoID string, pageTypes ...string) (json.RawMessage, error) {

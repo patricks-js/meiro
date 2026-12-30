@@ -2,9 +2,7 @@ package m3
 
 import (
 	"math"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -135,8 +133,8 @@ func Snackbars(inset float32) {
 
 func Menu(anchor ui.Element, open *ui.Signal[bool], width float32, build func()) {
 	sc, th := palette(), source()
-	// As before 1.0: 8 away from the anchor on either side of it, and, where
-	// it would not fit from the anchor's start, from its end.
+	// 8 away from the anchor on either side of it, and, where it would
+	// not fit from the anchor's start, from its end.
 	place := ui.Placement{Offset: 8}
 	if b := anchor.Bounds(); b.X+width > ui.Current().Size().Peek().Width-4 {
 		place.Align = style.End
@@ -162,27 +160,6 @@ func MenuItem(label string, icon *ui.SVG) ui.Element {
 	return b
 }
 
-func Art(art *ui.Bitmap, size, radius float32, overlays ...func()) ui.Element {
-	sc := palette()
-	box := ui.Box().Style(style.Radius(radius), style.Background(func() style.Color { return sc().SurfaceContainerHighest }), style.NoShrink(true))
-	if size > 0 {
-		box.Style(style.Width(size), style.Height(size))
-	}
-	box.Children(func() {
-		if art == nil {
-			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				ui.Icon(IconMusicNote).Style(style.FontSize(max(size*0.4, 18)), style.TextColor(func() style.Color { return sc().OnSurfaceVariant.Alpha(0.6) }))
-			})
-		} else {
-			ui.Image(art).Fit(ui.Cover).Key("art").Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(radius)).ContentTransition(ui.ContentTransition{})
-		}
-		for _, overlay := range overlays {
-			overlay()
-		}
-	})
-	return box
-}
-
 func VideoBadge(artSize float32) {
 	sc := palette()
 	inset := min(max(artSize*0.08, 6), 24)
@@ -196,32 +173,11 @@ func VideoBadge(artSize float32) {
 	})
 }
 
-func Avatar(name string, pic *ui.Bitmap, size float32) ui.Element {
-	sc := palette()
-	disc := ui.Box().Style(style.Width(size), style.Height(size), style.Radius(Full), style.Background(func() style.Color { return sc().PrimaryContainer }), style.NoShrink(true))
-	disc.Children(func() {
-		if pic != nil {
-			ui.Image(pic).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(Full))
-			return
-		}
-		initial := "?"
-		for _, r := range strings.TrimSpace(name) {
-			initial = string(unicode.ToUpper(r))
-			break
-		}
-		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			ui.Text(initial).Style(style.FontSize(size*0.42), style.FontWeight(600), style.TextColor(func() style.Color { return sc().OnPrimaryContainer }))
-		})
-	})
-	return disc
-}
-
 type CarouselState struct {
 	scroll *ui.ScrollState
 	width  *ui.Signal[float32]
 	target float32
 	view   float32
-	asked  bool
 }
 
 func (s *CarouselState) state() *ui.ScrollState {
@@ -265,8 +221,8 @@ func (s *CarouselState) Page(direction int) {
 	s.state().ScrollTo(s.target, 0, ui.Animation{Duration: carouselGlide, Ease: ui.EaseOut})
 }
 
-// CanPage, VisibleRange and NeedsMeasurement follow the scroll and the width
-// of the shelf when read in a binding, as they did when every frame read them.
+// CanPage and VisibleRange follow the scroll and the width of the shelf when
+// read in a binding.
 func (s *CarouselState) CanPage(direction int) bool {
 	if direction < 0 {
 		return s.X() > 1
@@ -274,27 +230,19 @@ func (s *CarouselState) CanPage(direction int) bool {
 	return s.X() < s.MaxX()-1
 }
 
-func (s *CarouselState) NeedsMeasurement() bool {
-	if s.Width() > 0 || s.asked {
-		return false
-	}
-	s.asked = true
-	return true
-}
-
-func (s *CarouselState) VisibleRange(count int, itemWidth, gap, padding float32, prefetch int) (first, last int) {
+func (s *CarouselState) VisibleRange(count int, itemWidth, gap, padding float32) (first, last int) {
 	if count <= 0 || itemWidth <= 0 || gap < 0 {
 		return 0, 0
 	}
-	prefetch = max(prefetch, 0)
 	step := itemWidth + gap
 	view := s.Width()
 	if view <= 0 {
 		view = itemWidth*carouselUnmeasuredItems + gap*(carouselUnmeasuredItems-1)
 	}
 	x := s.X()
-	first = int(math.Floor(float64((x-padding-itemWidth)/step))) + 1 - prefetch
-	last = int(math.Ceil(float64((x+view-padding)/step))) + prefetch
+	// One item more than shows on each side, ready before it scrolls in.
+	first = int(math.Floor(float64((x - padding - itemWidth) / step)))
+	last = int(math.Ceil(float64((x+view-padding)/step))) + 1
 	first = max(0, min(count, first))
 	last = max(first, min(count, last))
 	return first, last
@@ -311,9 +259,7 @@ func Carousel(s *CarouselState, key any, gap, padX float32, items func()) ui.Ele
 	size := row.Size()
 	ui.Watch(func() float32 { return size.Get().Width }, func(w, _ float32) {
 		s.view = w
-		if s.width != nil {
-			s.width.Set(w)
-		}
+		s.width.Set(w)
 	})
 	row.Children(items)
 	return row

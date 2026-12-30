@@ -128,7 +128,6 @@ func main() {
 		a.refresh()
 	})
 	err := mygo.App.Run()
-	a.stopTicking()
 	a.shutdown()
 	stopMemprof()
 	if err != nil {
@@ -194,12 +193,7 @@ func toolVersions() string {
 
 func logHeader(tools *applog.Lazy) func() string {
 	return func() string {
-		version := mygo.App.Version()
-		if version == "" {
-			version = "development build"
-		}
-		return fmt.Sprintf("Meiro %s on %s/%s, %s\n%s",
-			version, runtime.GOOS, runtime.GOARCH, runtime.Version(), tools.Get())
+		return buildLine() + "\n" + tools.Get()
 	}
 }
 
@@ -225,11 +219,13 @@ func (a *app) setup() {
 		a.colors = a.readColors()
 		a.account.creds.store = &secretfile.File{Path: filepath.Join(directory, "cookie.txt"), Keychain: keychain{mygo.Secrets}, Name: credentialsKey}
 		a.historyPath = filepath.Join(directory, "history.json")
+		a.home.path = filepath.Join(directory, "home.json")
 		a.restorePlayback(filepath.Join(directory, "playback.json"))
 		a.openScrobbler(secretfile.File{Path: filepath.Join(directory, "lastfm-session.txt"), Keychain: keychain{mygo.Secrets}, Name: credentialsKey}, filepath.Join(directory, "lastfm-pending.json"))
 		a.openListenBrainz(secretfile.File{Path: filepath.Join(directory, "listenbrainz-token.txt"), Keychain: keychain{mygo.Secrets}, Name: credentialsKey}, filepath.Join(directory, "listenbrainz-pending.json"), mygo.App.Version())
 		a.openCredits(filepath.Join(directory, "credits.json"))
 		a.openDownloads(filepath.Join(directory, "Downloads"))
+		a.openLocalPlaylists(filepath.Join(directory, "playlists.json"))
 	} else {
 		a.account.signIn.err.Set(err.Error())
 	}
@@ -312,12 +308,15 @@ func (a *app) shutdown() {
 		a.stopTicking()
 		a.closeMCP()
 		a.aiCheck.stop()
+		a.aiAhead.stop()
 		a.notificationArtwork.stop()
 		a.finishEpisodeProgress(true)
 		a.savePlayback(0)
 		a.saver.Wait()
 		a.historyWriter.Wait()
+		a.home.writer.Wait()
 		a.downloads.writer.Wait()
+		a.local.writer.Wait()
 		a.playSave.writer.Wait()
 		a.scrobble.outbox.Wait()
 		a.scrobble.lb.outbox.Wait()

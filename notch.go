@@ -65,32 +65,20 @@ func newNotchState() notchState {
 		cutout:        ui.NewSignal(mygo.Rectangle{}),
 		expanded:      ui.NewSignal(false),
 		transitioning: ui.NewSignal(false),
+		staticScroll:  ui.NewScrollState(),
 	}
 }
 
 func (n *notchState) resetLyrics() {
-	if n.staticScroll != nil {
-		n.staticScroll.ScrollTo(0, 0)
-	}
+	n.staticScroll.ScrollTo(0, 0)
 	n.scrubbing = false
 }
 
-func (n *notchState) scroll() *ui.ScrollState {
-	if n.staticScroll == nil {
-		n.staticScroll = ui.NewScrollState()
-	}
-	return n.staticScroll
-}
-
 func (a *app) notchSetting() {
-	on := ui.NewSignal(a.settings.ShowNotch)
-	ui.Watch(on.Get, func(v, _ bool) {
-		if v != a.settings.ShowNotch {
-			a.settings.ShowNotch = v
-			a.syncDesktop()
-			a.saveSettings()
-			a.sync()
-		}
+	on := settingSignal(a, func() bool { return a.settings.ShowNotch }, func(v bool) {
+		a.settings.ShowNotch = v
+		a.syncDesktop()
+		a.saveSettings()
 	})
 	ui.Row().Key("notch-setting").Style(s.Gap(16), s.Align(s.Center), s.Padding(8, 0)).Children(func() {
 		region(a, "the notch setting's description", func() string {
@@ -274,7 +262,7 @@ func (a *app) notchPanel(k notchKey) {
 	headerHeight := float32(k.h + 6)
 	compactWidth := float32(k.w + 2*notchWing)
 	fullWidth := max(compactWidth+2*notchOpenTarget, float32(notchLyricsWidth))
-	open := ui.NewMemo(n.expanded.Get)
+	open := n.expanded
 	shown := ui.NewMemo(func() bool { return n.expanded.Get() || n.transitioning.Get() })
 
 	// The animations differ by direction, so the target is set with the
@@ -414,7 +402,7 @@ func (a *app) notchPanel(k notchKey) {
 
 // notchBody is the lyrics side of the panel, shown while it is open or
 // moving.
-func (a *app) notchBody(headerHeight, fullWidth float32, width func() float32, fade *ui.Animated, open *ui.Memo[bool]) {
+func (a *app) notchBody(headerHeight, fullWidth float32, width func() float32, fade *ui.Animated, open *ui.Signal[bool]) {
 	n := &a.notch
 	white := s.RGB(255, 255, 255)
 	reduced := reduceMotion(ui.Current())
@@ -494,8 +482,6 @@ func (a *app) trackInteraction(control ui.Element, down *ui.Signal[bool]) {
 			ctl.down = false
 		case ui.PointerMove:
 			return
-		default:
-			return
 		}
 		if down != nil {
 			down.Set(ctl.down)
@@ -560,8 +546,8 @@ func (a *app) notchTransport() {
 }
 
 // notchProgress is the position slider and the times under it. The
-// position follows the playback (as it did in 0.11.1, the position of the
-// player, not the scrub value); dragging it seeks on release.
+// position follows the playback (the position of the player, not the scrub
+// value); dragging it seeks on release.
 func (a *app) notchProgress() {
 	n := &a.notch
 	white := s.RGB(255, 255, 255)
@@ -715,7 +701,7 @@ func (a *app) notchLyrics() {
 			a.notchSyncedLyrics(k.videoID)
 		default:
 			m3.Text(m3.LabelSmall, "Synced lyrics unavailable").Style(s.TextColor(white.Alpha(0.5)), s.TextAlign(s.Center), s.NoShrink(true))
-			scroll := ui.ScrollView().Key("notch-static").TrackScroll(a.notch.scroll()).Style(s.Grow(1), s.MinHeight(0))
+			scroll := ui.ScrollView().Key("notch-static").TrackScroll(a.notch.staticScroll).Style(s.Grow(1), s.MinHeight(0))
 			a.trackInteraction(scroll, nil)
 			scroll.Children(func() {
 				m3.Text(m3.BodySmall, k.text).Style(s.TextColor(white.Alpha(0.85)), s.LineHeight(1.4), s.TextAlign(s.Center))

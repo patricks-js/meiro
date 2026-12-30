@@ -2,33 +2,6 @@ package youtube
 
 import "strings"
 
-func cardArtistBrowseID(renderer *jsonObject) string {
-	subtitle, ok := renderer.get("subtitle").(*jsonObject)
-	if !ok {
-		return ""
-	}
-	runs, ok := subtitle.get("runs").([]any)
-	if !ok {
-		return ""
-	}
-	for _, value := range runs {
-		run, ok := value.(*jsonObject)
-		if !ok {
-			continue
-		}
-		endpoint, ok := run.get("navigationEndpoint").(*jsonObject)
-		if !ok {
-			continue
-		}
-		if browse, ok := endpoint.get("browseEndpoint").(*jsonObject); ok {
-			if id, _ := browse.get("browseId").(string); id != "" {
-				return id
-			}
-		}
-	}
-	return ""
-}
-
 func rendererArtistBrowseID(renderer *jsonObject) string {
 	for _, byline := range []string{"subtitle", "longBylineText", "shortBylineText"} {
 		if id := artistBrowseEndpoint(renderer.get(byline)); id != "" {
@@ -106,7 +79,7 @@ func artistBrowseEndpoint(value any) string {
 		}
 	case *jsonObject:
 		if endpoint, ok := node.get("browseEndpoint").(*jsonObject); ok {
-			if id, _ := endpoint.get("browseId").(string); strings.HasPrefix(id, "UC") || strings.Contains(id, "privately_owned_artist") {
+			if id, _ := endpoint.get("browseId").(string); isArtistID(id) {
 				return id
 			}
 		}

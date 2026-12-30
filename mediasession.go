@@ -78,7 +78,8 @@ func (a *app) syncSystemMedia() {
 	if hasTrack {
 		_, canNext = a.queue.nextEligible(a.settings.AutoPlay, a.repeat.Peek(), a.settings.AutoSkipDisliked)
 		if !canNext && a.settings.AutoPlay {
-			canNext = a.upNext.load.busy() || !a.upNext.fetched || a.upNext.token != ""
+			// With nothing after the song playing, Next asks for recommendations.
+			canNext = a.player.Playing() && a.queue.remaining() == 0 || a.upNext.load.busy() || !a.upNext.fetched || a.upNext.token != ""
 		}
 	}
 	if err := a.media.Update(systemmedia.State{
@@ -113,11 +114,6 @@ func (a *app) syncDiscordPresence() {
 		a.closeDiscordPresence()
 		return
 	}
-	id, err := discordrpc.ParseApplicationID(discordPresenceApplicationID)
-	if err != nil {
-		a.closeDiscordPresence()
-		return
-	}
 	if a.desktop == nil {
 		return
 	}
@@ -128,7 +124,7 @@ func (a *app) syncDiscordPresence() {
 		return
 	}
 	if a.discord == nil {
-		a.discord = discordrpc.New(id)
+		a.discord = discordrpc.New(discordPresenceApplicationID)
 	}
 	a.discord.Update(discordPresenceState(a.current.Peek(), a.player.Position(), a.total.Peek(), a.seekVersion))
 }

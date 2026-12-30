@@ -6,6 +6,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/elianiva/meiro/internal/localplaylist"
 	"github.com/elianiva/meiro/m3"
 	"github.com/elianiva/meiro/youtube"
 )
@@ -49,8 +50,7 @@ func (m *itemMenu) close() { m.open.Set(false) }
 // ui.Show on it, made where the element that anchors it is:
 //
 //	ui.Show(a.menuOpen(key), func() {
-//		pointer, has := a.menu.pointerAnchor(key)
-//		a.cardMenu(a.menu.anchor(button, pointer, has), key, item, queue)
+//		a.cardMenu(a.menu.anchor(key, button), key, item, queue)
 //	})
 //
 // The menu is made anew each time it opens, so what its entries say is
@@ -104,23 +104,12 @@ func (a *app) menuEntry(item ui.Element, fn func()) {
 	}))
 }
 
-// copying follows whether the menu shows its copy page.
-func (a *app) menuCopying() *ui.Memo[bool] {
-	return ui.NewMemo(a.menu.copying.Get)
-}
-
-func (m *itemMenu) pointerAnchor(key string) (ui.Element, bool) {
+// anchor is where the menu of key opens: at the pointer, or at button.
+func (m *itemMenu) anchor(key string, button ui.Element) ui.Element {
 	if !m.atPointer.Peek() || m.key.Peek() != key {
-		return ui.Element{}, false
+		return button
 	}
-	return ui.Box().Style(s.Width(0), s.Height(0), s.Attach(s.AnchorTopLeft, s.AnchorTopLeft), s.Left(m.x.Peek()), s.Top(m.y.Peek())), true
-}
-
-func (m *itemMenu) anchor(button, pointer ui.Element, hasPointer bool) ui.Element {
-	if m.atPointer.Peek() && hasPointer {
-		return pointer
-	}
-	return button
+	return ui.Box().Style(s.Width(0), s.Height(0), s.Attach(s.AnchorTopLeft, s.AnchorTopLeft), s.Left(m.x.Peek()), s.Top(m.y.Peek()))
 }
 
 func (a *app) cardMenu(anchor ui.Element, key string, item youtube.MusicItem, queue []youtube.MusicItem) {
@@ -167,11 +156,14 @@ func (a *app) cardMenu(anchor ui.Element, key string, item youtube.MusicItem, qu
 				})
 			}
 		}
-		if target.ID != "" {
+		if target.ID != "" && !localplaylist.IsID(target.ID) {
 			a.menuEntry(m3.MenuItem("Copy link", m3.IconCopy), func() {
 				c.Clipboard().SetText(youtube.BrowseURL(target.ID))
 				c.Toast("Link copied")
 			})
+		}
+		if localplaylist.IsID(target.ID) {
+			a.menuEntry(m3.MenuItem("Rename playlist", m3.IconEdit), func() { a.openRenamePlaylist(target.ID, item.Title) })
 		}
 		if target.Kind == youtube.TargetPlaylist {
 			a.menuEntry(m3.MenuItem("Delete playlist", m3.IconDelete), func() { a.askDeletePlaylist(target.ID, item.Title) })
@@ -186,7 +178,7 @@ func (a *app) songMenu(anchor ui.Element, key string, item youtube.MusicItem, o 
 		}
 		// run is an entry that does fn and closes the menu.
 		run := func(label string, icon *ui.SVG, fn func()) { a.menuEntry(entry(label, icon), fn) }
-		ui.Show(a.menuCopying(), func() {
+		ui.Show(a.menu.copying, func() {
 			a.copyMenuPage(entry, item)
 		}, func() {
 			if artistID := item.ArtistID(); artistID != "" {
@@ -195,7 +187,7 @@ func (a *app) songMenu(anchor ui.Element, key string, item youtube.MusicItem, o 
 				})
 			}
 			if artistID, name := item.PrimaryArtist(); artistID != "" {
-				if a.artistIsBlocked(artistID) {
+				if a.settings.ArtistBlocked(artistID) {
 					run("Unblock artist", m3.IconBlock, func() { a.unblockArtist(artistID) })
 				} else {
 					run("Block artist", m3.IconBlock, func() { a.blockArtist(artistID, name) })
@@ -295,11 +287,14 @@ func (a *app) heroMenu(anchor ui.Element) {
 			a.menuEntry(m3.MenuItem("Start radio", m3.IconShuffle), a.startRadioPage)
 			a.menuEntry(m3.MenuItem("Shuffle play", m3.IconShuffle), a.shufflePage)
 		}
-		if id != "" {
+		if id != "" && !localplaylist.IsID(id) {
 			a.menuEntry(m3.MenuItem("Copy link", m3.IconCopy), func() {
 				c.Clipboard().SetText(youtube.BrowseURL(id))
 				c.Toast("Link copied")
 			})
+		}
+		if localplaylist.IsID(id) {
+			a.menuEntry(m3.MenuItem("Rename playlist", m3.IconEdit), func() { a.openRenamePlaylist(id, a.page.Peek().detail.title) })
 		}
 		if r.id == routePlaylist {
 			a.menuEntry(m3.MenuItem("Delete playlist", m3.IconDelete), func() { a.askDeletePlaylist(id, a.page.Peek().detail.title) })

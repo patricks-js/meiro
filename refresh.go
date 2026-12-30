@@ -11,14 +11,15 @@ import (
 )
 
 const (
-	pullRefresh = 120
-	pullSettle  = 400 * time.Millisecond
+	// pullRefresh is far enough past the top that a wheel notch or two cannot
+	// trigger an accidental reload, while steady scrolling fills the ring.
+	pullRefresh = 360
+	pullSettle  = 600 * time.Millisecond
 	pullDisc    = 36
 )
 
 type pullState struct {
 	distance float32
-	moved    time.Time
 }
 
 func (a *app) pullable() bool {
@@ -62,13 +63,12 @@ func (a *app) pullScroll(ev ui.ScrollEvent) bool {
 			a.pullTimer = nil
 		}
 	default:
-		p.moved = a.ctx.Now()
 		if a.pullTimer != nil {
 			a.pullTimer()
 		}
 		a.pullTimer = a.ctx.After(pullSettle, func() {
 			a.pullTimer = nil
-			if a.pull.distance > 0 && a.ctx.Now().Sub(a.pull.moved) >= pullSettle {
+			if a.pull.distance > 0 {
 				a.pull = pullState{}
 				a.touch(a.t.pull)
 			}
@@ -87,9 +87,9 @@ func (a *app) pullIndicator() {
 		}
 		sc := m3.Live()
 		ui.Row().Style(s.Position(s.Absolute), s.Top(10), s.Left(0), s.Right(0), s.Height(pullDisc), s.Justify(s.Center), s.Align(s.Center)).PassThrough(true).Children(func() {
-			disc := ui.Box().Style(s.Width(pullDisc), s.Height(pullDisc), s.Radius(m3.Full), s.Background(sc.SurfaceContainerHigh)).
+			disc := ui.Box().Style(s.Width(pullDisc), s.Height(pullDisc), s.Radius(m3.Full), s.Align(s.Center), s.Justify(s.Center), s.Background(sc.SurfaceContainerHigh)).
 				Label("Pull to refresh")
-			m3.Elevation(disc, 2)
+			m3.Elevation(disc, 1)
 			ui.Effect(func() {
 				a.t.pull.Get()
 				sc.Surface() // the theme
@@ -97,7 +97,7 @@ func (a *app) pullIndicator() {
 			})
 			disc.Draw(func(pt *ui.Painter, r ui.Rect) {
 				progress := min(a.pull.distance/pullRefresh, 1)
-				const width = 3
+				const width = 2.5
 				reach := min(r.W, r.H)/2 - width
 				centre := [2]float32{r.X + r.W/2, r.Y + r.H/2}
 				var track ui.Path
@@ -117,6 +117,9 @@ func (a *app) pullIndicator() {
 					}
 				}
 				pt.StrokePath(&arc, width, ui.Untrack(sc.Primary))
+			})
+			disc.Children(func() {
+				ui.Icon(m3.IconRefresh).Style(s.FontSize(16), s.TextColor(sc.Primary))
 			})
 		})
 	})

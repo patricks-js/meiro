@@ -2,29 +2,38 @@ package youtube
 
 import "strings"
 
-func findRenderer(root any, rendererName string) *jsonObject {
-	var walk func(any) *jsonObject
-	walk = func(value any) *jsonObject {
-		switch node := value.(type) {
-		case []any:
-			for _, child := range node {
-				if renderer := walk(child); renderer != nil {
-					return renderer
-				}
-			}
-		case *jsonObject:
-			if renderer, ok := node.get(rendererName).(*jsonObject); ok {
-				return renderer
-			}
-			for _, member := range node.members {
-				if renderer := walk(member.value); renderer != nil {
-					return renderer
-				}
+// firstMatch returns the first non-zero result of match over the objects of
+// root, in document order. A nil object holds nothing.
+func firstMatch[T comparable](root any, match func(*jsonObject) T) T {
+	var none T
+	switch node := root.(type) {
+	case []any:
+		for _, child := range node {
+			if found := firstMatch(child, match); found != none {
+				return found
 			}
 		}
-		return nil
+	case *jsonObject:
+		if node == nil {
+			return none
+		}
+		if found := match(node); found != none {
+			return found
+		}
+		for _, member := range node.members {
+			if found := firstMatch(member.value, match); found != none {
+				return found
+			}
+		}
 	}
-	return walk(root)
+	return none
+}
+
+func findRenderer(root any, rendererName string) *jsonObject {
+	return firstMatch(root, func(node *jsonObject) *jsonObject {
+		renderer, _ := node.get(rendererName).(*jsonObject)
+		return renderer
+	})
 }
 
 func browseParts(root any, search bool) ([]MusicItem, []MusicSection, MusicItem) {
@@ -53,15 +62,15 @@ func browseParts(root any, search bool) ([]MusicItem, []MusicSection, MusicItem)
 						continue
 					}
 				}
-				if item, renderer, ok := parseMusicRenderer(member.key, member.value); ok {
+				if item, ok := parseMusicRenderer(member.key, member.value); ok {
 					if search && member.key == "musicCardShelfRenderer" {
 						if top.Title == "" {
 							top = item
 						}
 					} else {
-						appendMusicItem(&items, seen, item, renderer)
+						appendMusicItem(&items, seen, item)
 						if section != nil {
-							appendMusicItem(&section.items, section.seen, item, renderer)
+							appendMusicItem(&section.items, section.seen, item)
 						}
 					}
 				}
@@ -80,18 +89,20 @@ type sectionItems struct {
 
 const audioTrackVideoType = "MUSIC_VIDEO_TYPE_ATV"
 
-func parseMusicRenderer(key string, value any) (MusicItem, *jsonObject, bool) {
+func parseMusicRenderer(key string, value any) (MusicItem, bool) {
 	renderer, ok := value.(*jsonObject)
 	if !ok {
-		return MusicItem{}, nil, false
+		return MusicItem{}, false
 	}
-	if key == "musicCardShelfRenderer" {
-		item, ok := parseMusicCardShelf(renderer)
-		return item, renderer, ok
+	switch key {
+	case "musicCardShelfRenderer":
+		return parseMusicCardShelf(renderer)
+	case "lockupViewModel":
+		return parseLockup(renderer)
 	}
 	kind, ok := rendererKind(key)
 	if !ok {
-		return MusicItem{}, nil, false
+		return MusicItem{}, false
 	}
 	item := parseMusicItem(kind, renderer)
 	if key == "playlistPanelVideoRenderer" {
@@ -99,22 +110,22 @@ func parseMusicRenderer(key string, value any) (MusicItem, *jsonObject, bool) {
 			item.Kind = KindTrack
 		}
 	}
-	return item, renderer, true
+	return item, true
 }
 
 func isSectionRenderer(key string) bool {
 	switch key {
-	case "musicShelfRenderer", "musicShelfContinuation", "musicPlaylistShelfRenderer", "musicPlaylistShelfContinuation", "playlistVideoListRenderer", "playlistVideoListContinuation", "gridRenderer", "gridContinuation", "musicCarouselShelfRenderer":
+	case "musicShelfRenderer", "musicShelfContinuation", "musicPlaylistShelfRenderer", "musicPlaylistShelfContinuation", "playlistVideoListRenderer", "playlistVideoListContinuation", "gridRenderer", "gridContinuation", "musicCarouselShelfRenderer", SpeedDialKind:
 		return true
 	default:
 		return false
 	}
 }
 
-func appendMusicItem(items *[]MusicItem, seen map[itemIdentity]struct{}, item MusicItem, renderer *jsonObject) {
+func appendMusicItem(items *[]MusicItem, seen map[itemIdentity]struct{}, item MusicItem) {
 	identity := itemIdentity{
 		videoID: item.VideoID, browseID: item.BrowseID, playlistID: item.PlaylistID, title: item.Title,
-		setVideoID: nestedString(renderer.get("playlistItemData"), "playlistSetVideoId"),
+		setVideoID: item.PlaylistSetID,
 	}
 	if identity == (itemIdentity{}) {
 		return
@@ -128,6 +139,70 @@ func appendMusicItem(items *[]MusicItem, seen map[itemIdentity]struct{}, item Mu
 
 type itemIdentity struct {
 	videoID, browseID, playlistID, title, setVideoID string
+}
+
+// SpeedDialKind is the Kind of the home feed's Speed dial: the songs,
+// playlists and artists the account plays most, which YouTube Music sends
+// as a grid of lockupViewModel tiles rather than as a carousel shelf.
+const SpeedDialKind = "musicGridCarouselShelfViewModel"
+
+// parseLockup reads a lockupViewModel, the tile of Speed dial. It names only
+// a title, a picture and what a tap opens or plays: no artist, no duration.
+// Its menu links the album and the artist too, so only the tap tells what the
+// tile is.
+func parseLockup(renderer *jsonObject) (MusicItem, bool) {
+	metadata, _ := nestedObject(renderer.get("metadata"), "lockupMetadataViewModel")
+	item := MusicItem{Kind: KindMusicItem, Title: rendererText(metadata.get("title"))}
+	if item.Title == "" {
+		return MusicItem{}, false
+	}
+	commands, _ := nestedObject(renderer.get("rendererContext"), "commandContext")
+	tap, _ := nestedObject(commands.get("onTap"), "innertubeCommand")
+	if watch, ok := nestedObject(tap, "watchEndpoint"); ok {
+		item.VideoID, _ = watch.get("videoId").(string)
+		switch nestedString(watch, "musicVideoType") {
+		case "", audioTrackVideoType:
+			item.Kind = KindTrack
+		case "MUSIC_VIDEO_TYPE_PODCAST_EPISODE":
+			item.Kind = KindEpisode
+		default:
+			item.Kind = KindVideo
+		}
+	} else if browse, ok := nestedObject(tap, "browseEndpoint"); ok {
+		item.BrowseID, _ = browse.get("browseId").(string)
+		switch nestedString(browse, "pageType") {
+		case "MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_USER_CHANNEL":
+			item.Kind = KindArtist
+		case "MUSIC_PAGE_TYPE_ALBUM":
+			item.Kind = KindAlbum
+		case "MUSIC_PAGE_TYPE_PLAYLIST":
+			item.Kind = KindPlaylist
+		}
+	}
+	item.ID = item.VideoID
+	if item.ID == "" {
+		item.ID = item.BrowseID
+	}
+	if item.ID == "" {
+		return MusicItem{}, false
+	}
+	image, _ := nestedObject(renderer.get("contentImage"), "thumbnailViewModel")
+	item.Thumbnail = largestSource(image.get("image"))
+	return item, true
+}
+
+// largestSource returns the URL of the last of an image's sources, which
+// YouTube lists from the smallest up.
+func largestSource(image any) string {
+	object, _ := image.(*jsonObject)
+	sources, _ := object.get("sources").([]any)
+	for i := len(sources) - 1; i >= 0; i-- {
+		source, _ := sources[i].(*jsonObject)
+		if url, _ := source.get("url").(string); url != "" {
+			return url
+		}
+	}
+	return ""
 }
 
 func parseMusicCardShelf(renderer *jsonObject) (MusicItem, bool) {
@@ -178,7 +253,7 @@ func cardTarget(renderer *jsonObject) (browseID, videoID string) {
 		videoID = rendererVideoID(renderer)
 	}
 	if browseID == "" && videoID == "" {
-		browseID = cardArtistBrowseID(renderer)
+		browseID = nestedString(renderer.get("subtitle"), "browseId")
 	}
 	return browseID, videoID
 }
@@ -292,9 +367,7 @@ func parseMusicItem(kind ItemKind, renderer *jsonObject) MusicItem {
 	default:
 		item.ID = item.PlaylistID
 	}
-	if item.Thumbnail == "" {
-		item.Thumbnail = rendererThumbnail(renderer.get("thumbnail"))
-	}
+	item.Thumbnail = rendererThumbnail(renderer.get("thumbnail"))
 	if item.Thumbnail == "" {
 		item.Thumbnail = rendererThumbnail(renderer)
 	}
@@ -339,6 +412,10 @@ func rendererText(value any) string {
 		return ""
 	}
 	if text, ok := object.get("simpleText").(string); ok {
+		return text
+	}
+	// View models, such as Speed dial's, keep their text in content.
+	if text, ok := object.get("content").(string); ok {
 		return text
 	}
 	runs, ok := object.get("runs").([]any)
@@ -402,34 +479,18 @@ func rendererTitle(renderer *jsonObject) string {
 		if title := rendererText(headerRenderer.get("title")); title != "" {
 			return title
 		}
+		if title := rendererText(headerRenderer.get("headline")); title != "" {
+			return title
+		}
 	}
 	return ""
 }
 
 func nestedString(value any, name string) string {
-	var result string
-	var walk func(any)
-	walk = func(current any) {
-		if result != "" {
-			return
-		}
-		switch node := current.(type) {
-		case []any:
-			for _, child := range node {
-				walk(child)
-			}
-		case *jsonObject:
-			if text, ok := node.get(name).(string); ok && text != "" {
-				result = text
-				return
-			}
-			for _, member := range node.members {
-				walk(member.value)
-			}
-		}
-	}
-	walk(value)
-	return result
+	return firstMatch(value, func(node *jsonObject) string {
+		text, _ := node.get(name).(string)
+		return text
+	})
 }
 
 func rendererFlexDuration(renderer *jsonObject) string {
@@ -523,30 +584,15 @@ func navigationID(value any) string {
 }
 
 func rendererThumbnail(value any) string {
-	var result string
-	var walk func(any)
-	walk = func(current any) {
-		if result != "" {
-			return
-		}
-		switch node := current.(type) {
-		case []any:
-			for _, child := range node {
-				walk(child)
-			}
-		case *jsonObject:
-			if thumbnails, ok := node.get("thumbnails").([]any); ok && len(thumbnails) > 0 {
-				if thumbnail, ok := thumbnails[len(thumbnails)-1].(*jsonObject); ok {
-					result, _ = thumbnail.get("url").(string)
-				}
-			}
-			for _, member := range node.members {
-				walk(member.value)
+	return firstMatch(value, func(node *jsonObject) string {
+		if thumbnails, ok := node.get("thumbnails").([]any); ok && len(thumbnails) > 0 {
+			if thumbnail, ok := thumbnails[len(thumbnails)-1].(*jsonObject); ok {
+				url, _ := thumbnail.get("url").(string)
+				return url
 			}
 		}
-	}
-	walk(value)
-	return result
+		return ""
+	})
 }
 
 func sectionMoreID(kind string, renderer *jsonObject) string {

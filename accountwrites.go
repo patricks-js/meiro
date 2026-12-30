@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -12,10 +13,9 @@ import (
 
 func (a *app) writeBehind(key string, write func(ctx context.Context, client *youtube.Client) error, done func(err error)) {
 	a.writing[key] = true
+	a.refreshPage()
 	client := a.client()
-	spawn(a, func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
-		defer cancel()
+	spawnTimeout(a, writeTimeout, func(ctx context.Context) error {
 		return write(ctx, client)
 	}, func(err error) {
 		if a.client() != client {
@@ -23,6 +23,7 @@ func (a *app) writeBehind(key string, write func(ctx context.Context, client *yo
 		}
 		delete(a.writing, key)
 		done(err)
+		a.refreshPage()
 	})
 }
 
@@ -88,29 +89,44 @@ func (a *app) rateTrack(item youtube.MusicItem, rating youtube.LikeStatus, done 
 func (a *app) eachItem(fn func(*youtube.MusicItem)) {
 	a.editCurrent(fn)
 	a.queue.each(fn)
-	each := func(items []youtube.MusicItem) {
-		for i := range items {
-			fn(&items[i])
-		}
+	a.page.Peek().feed.each(fn)
+	a.search.each(fn)
+	a.home.each(fn)
+	for i := range a.nowPlaying.related.items {
+		fn(&a.nowPlaying.related.items[i])
 	}
-	for _, feed := range []*pageState{&a.page.Peek().feed, &a.search.pageState} {
-		each(feed.items)
-		for i := range feed.sections {
-			each(feed.sections[i].Items)
-		}
-	}
-	each(a.nowPlaying.related.items)
 	a.page.Peek().changed()
 	a.touch(a.t.library)
 }
 
+// setLike gives every copy of a song the rating, those on the pages kept for
+// going back included. Liked Music and the library are dropped instead, or load
+// again on the next visit if one shows: what they list depends on the ratings.
 func (a *app) setLike(videoID string, status youtube.LikeStatus) {
-	a.eachItem(func(item *youtube.MusicItem) {
+	rate := func(item *youtube.MusicItem) {
 		if item.VideoID == videoID {
 			item.Like = status
 		}
-	})
-	a.pages.Clear()
+	}
+	a.eachItem(rate)
+	if a.rated == nil {
+		a.rated = make(map[string]youtube.LikeStatus)
+	}
+	a.rated[videoID] = status
+	listsRatings := func(r *route, id string) bool {
+		return r.id == routeLibrary || r.id == routePlaylist && strings.TrimPrefix(id, "VL") == likedMusicID
+	}
+	if listsRatings(a.route()) {
+		a.page.Peek().outdate()
+	}
+	for location, page := range a.pages.All() {
+		if listsRatings(a.routeAt(location)) {
+			a.pages.Delete(location)
+			continue
+		}
+		page.feed.each(rate)
+		page.rowsDirty = true
+	}
 }
 
 func (a *app) learnLikes(items []youtube.MusicItem) {
@@ -132,6 +148,7 @@ func (a *app) learnLikes(items []youtube.MusicItem) {
 
 func (a *app) forgetAccountState() {
 	clear(a.writing)
+	clear(a.rated)
 	a.page.Peek().library, a.page.Peek().subscription = youtube.LibraryState{}, youtube.Subscription{}
 	a.eachItem(func(item *youtube.MusicItem) { item.Like, item.Library = youtube.LikeUnknown, nil })
 }
@@ -146,14 +163,12 @@ func (a *app) likeKey() likeButtonKey {
 	a.pageRev()
 	a.t.library.Get()
 	a.account.session.Get()
-	return likeButtonKey{a.current.Get(), a.canLike(a.current.Get())}
+	item := a.current.Get()
+	return likeButtonKey{youtube.MusicItem{VideoID: item.VideoID, Title: item.Title, Like: item.Like}, a.canLike(item)}
 }
 
 func (a *app) likeButton() {
-	region(a, "the like button", func() likeButtonKey {
-		k := a.likeKey()
-		return likeButtonKey{youtube.MusicItem{VideoID: k.item.VideoID, Title: k.item.Title, Like: k.item.Like}, k.can}
-	}, func(k likeButtonKey) {
+	region(a, "the like button", a.likeKey, func(k likeButtonKey) {
 		if !k.can {
 			return
 		}
@@ -170,10 +185,7 @@ func (a *app) likeButton() {
 }
 
 func (a *app) dislikeButton() {
-	region(a, "the dislike button", func() likeButtonKey {
-		k := a.likeKey()
-		return likeButtonKey{youtube.MusicItem{VideoID: k.item.VideoID, Title: k.item.Title, Like: k.item.Like}, k.can}
-	}, func(k likeButtonKey) {
+	region(a, "the dislike button", a.likeKey, func(k likeButtonKey) {
 		if !k.can {
 			return
 		}

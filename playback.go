@@ -15,7 +15,7 @@ import (
 	"github.com/elianiva/meiro/internal/audio"
 	"github.com/elianiva/meiro/internal/lru"
 	"github.com/elianiva/meiro/internal/playstate"
-	"github.com/elianiva/meiro/internal/settings"
+	"github.com/elianiva/meiro/player"
 	"github.com/elianiva/meiro/youtube"
 )
 
@@ -45,10 +45,12 @@ type playback struct {
 
 	stream              task
 	aiCheck             task
+	aiAhead             task
+	aiAheadOf           *aiLookup // the last lookup of aiAhead
 	notificationArtwork task
 	notices             trackNotices
 	loudnessLoad        task
-	preloadLoudnessLoad task
+	loudnessLookups     map[string]*loudnessLookup // requests that are out
 	streams             *audio.URLs
 	seeking             task
 	speeding            task
@@ -76,7 +78,7 @@ func newPlayback(streams *audio.URLs, volume float64) playback {
 	return playback{
 		current: ui.NewSignal(youtube.MusicItem{}), total: ui.NewSignal(time.Duration(0)), muted: ui.NewSignal(0.0), loudnessOK: ui.NewSignal(false),
 		shuffle: ui.NewSignal(false), repeat: ui.NewSignal(repeatMode(0)), playErr: ui.NewSignal(""),
-		queue: newQueue(), upNext: upNextState{err: ui.NewSignal("")}, streams: streams, volume: volume, loudnessMap: lru.New[string, youtube.Loudness](256),
+		queue: newQueue(), upNext: upNextState{err: ui.NewSignal("")}, streams: streams, volume: volume, loudnessMap: lru.New[string, youtube.Loudness](256), loudnessLookups: make(map[string]*loudnessLookup),
 	}
 }
 
@@ -157,12 +159,13 @@ func (a *app) startTrack(item youtube.MusicItem, automatic bool) {
 }
 
 func (a *app) startTrackNow(item youtube.MusicItem, startAt time.Duration, changed bool) {
-	a.streamAudio(item, startAt, changed, true)
+	a.streamAudio(item, startAt, changed)
 	a.afterEnter(item, changed)
 }
 
 func (a *app) enterTrack(item youtube.MusicItem, automatic bool) (time.Duration, bool) {
 	a.recoveries = 0
+	a.upNext.hold = upNextHold{}
 	changed := a.current.Peek().VideoID != item.VideoID
 	if changed {
 		a.finishEpisodeProgress(false)
@@ -219,9 +222,9 @@ func (a *app) notifyTrack(item youtube.MusicItem) {
 			notices.dismissNotification()
 			return
 		}
-		notices.notify(item, icon)
+		notices.notify(item, icon, func() { a.update(a.advance) })
 	}
-	if !a.notificationArtworkNeeded() || a.thumbs == nil {
+	if !a.notificationArtworkNeeded() {
 		a.notificationArtwork.stop()
 		show(nil)
 		return
@@ -433,7 +436,9 @@ func (a *app) poll() {
 		}
 		a.observeListen()
 		a.syncPreload()
-		a.ensureUpNext()
+		if a.upNext.hold.over(a.client()) {
+			a.ensureUpNext()
+		}
 		if !a.scrubbing {
 			a.scrub = a.player.Position().Seconds()
 		}
@@ -500,9 +505,9 @@ func (a *app) seek(position time.Duration) {
 }
 
 func (a *app) applySeek() {
-	at := a.seekTarget
+	at, playing := a.seekTarget, a.playing
 	startTask(a, &a.seeking, noTimeout, func(ctx context.Context) (time.Duration, error) {
-		a.player.SeekContext(ctx, at)
+		a.player.SeekContext(ctx, at, a.cachedCopy(playing))
 		return at, nil
 	}, func(applied time.Duration, _ error) {
 		a.seekVersion++
@@ -515,6 +520,16 @@ func (a *app) applySeek() {
 			a.applySeek()
 		}
 	})
+}
+
+// cachedCopy is the cached file of a song that started as a stream, once its
+// download is complete. It touches the disk, so call it off the main thread.
+func (a *app) cachedCopy(playing playingAudio) player.Copy {
+	if playing.file {
+		return player.Copy{}
+	}
+	path, _ := a.currentAudioCache().Get(playing.videoID)
+	return player.Copy{URL: playing.url, Path: path}
 }
 
 func (a *app) togglePlay() {
@@ -574,7 +589,7 @@ func (a *app) setVolume(v float64) {
 	if a.volume > 0 {
 		a.muted.Set(a.volume)
 	}
-	a.player.SetVolume(playbackVolume(a.volume, a.loudness, a.loudnessOK.Peek() && a.settings.NormalizeLoudness, a.settings.LogVolume))
+	a.pushVolume()
 	a.settings.Volume = a.volume
 	a.syncSystemMedia()
 }
@@ -603,7 +618,7 @@ func (a *app) speedFor(item youtube.MusicItem) float64 {
 func (a *app) applyCrossfade() {
 	var fade time.Duration
 	if a.settings.Crossfade {
-		fade = time.Duration(settings.ClampCrossfade(a.settings.CrossfadeSeconds)) * time.Second
+		fade = time.Duration(a.settings.CrossfadeSeconds) * time.Second
 	}
 	a.player.SetCrossfade(fade)
 }
@@ -622,9 +637,9 @@ func (a *app) applySpeed() {
 	if a.starting() {
 		return
 	}
-	speed := a.speedFor(a.current.Peek())
+	speed, playing := a.speedFor(a.current.Peek()), a.playing
 	startTask(a, &a.speeding, noTimeout, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, a.player.SetSpeed(ctx, speed)
+		return struct{}{}, a.player.SetSpeed(ctx, speed, a.cachedCopy(playing))
 	}, func(struct{}, error) {
 		a.syncSystemMedia()
 	})

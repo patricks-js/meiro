@@ -121,7 +121,7 @@ func (a *app) reportCrash(crash sentry.Crash) bool {
 }
 
 // privacyDialog asks about the install ping while a.privacy.ask is set.
-// The dialog is made once per theme: its signal follows a.privacy.ask,
+// The dialog is made once: its signal follows a.privacy.ask,
 // and answers it when the dialog is closed any other way.
 func (a *app) privacyDialog() {
 	sc := m3.Live()
@@ -218,9 +218,5 @@ func (a *app) privacyCard() {
 }
 
 func (a *app) openPrivacy() {
-	spawn(a, func() error { return a.openURL(privacyURL) }, func(err error) {
-		if err != nil {
-			a.say("Could not open the privacy page: " + err.Error())
-		}
-	})
+	a.openOrSay("the privacy page", func() error { return a.openURL(privacyURL) })
 }

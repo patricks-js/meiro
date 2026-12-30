@@ -27,12 +27,6 @@ func (t *task) busy() bool { return t.cancel != nil }
 const noTimeout time.Duration = 0
 
 func startTask[T any](a *app, t *task, timeout time.Duration, work func(ctx context.Context) (T, error), apply func(T, error)) {
-	startProgress(a, t, timeout, func(ctx context.Context, _ func(func())) (T, error) {
-		return work(ctx)
-	}, apply)
-}
-
-func startProgress[T any](a *app, t *task, timeout time.Duration, work func(ctx context.Context, progress func(fn func())) (T, error), apply func(T, error)) {
 	t.stop()
 	var ctx context.Context
 	var cancel context.CancelFunc
@@ -43,18 +37,10 @@ func startProgress[T any](a *app, t *task, timeout time.Duration, work func(ctx 
 	}
 	t.cancel = cancel
 	gen := t.gen
-	current := func() bool { return t.gen == gen }
-	progress := func(fn func()) {
-		a.update(func() {
-			if current() {
-				fn()
-			}
-		})
-	}
 	a.run(func() {
-		result, err := work(ctx, progress)
+		result, err := work(ctx)
 		a.update(func() {
-			if !current() {
+			if t.gen != gen {
 				return
 			}
 			cancel()
@@ -69,6 +55,14 @@ func spawn[T any](a *app, work func() T, apply func(T)) {
 		result := work()
 		a.update(func() { apply(result) })
 	})
+}
+
+func spawnTimeout[T any](a *app, timeout time.Duration, work func(ctx context.Context) T, apply func(T)) {
+	spawn(a, func() T {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		return work(ctx)
+	}, apply)
 }
 
 type noCopy struct{}

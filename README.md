@@ -86,6 +86,8 @@ scrobble your listening to Last.fm.
   signing in.
 - **Manage your library.** Like songs, follow artists, save albums and
   playlists, and create or delete your own playlists.
+- **Keep playlists on your device.** Create, rename and fill playlists without
+  an account. Meiro saves the list on your computer and streams the songs.
 - **Organize playlists.** Sort a playlist by title, artist or length, or
   search inside it.
 
@@ -181,7 +183,8 @@ installer: make the file executable, then open it.
 `amd64`. Choose `arm64` only for an ARM computer. To check, open a terminal
 and run `uname -m`.
 
-- It prints `x86_64`: choose the file with `amd64` in its name.
+- It prints `x86_64`: choose the file with `amd64` in its name, or `x86_64` for
+  the `.AppImage`.
 - It prints `aarch64`: choose the file with `arm64` in its name.
 
 Macs and Windows need no chip choice. One `.dmg` works on Apple Silicon and on
@@ -425,8 +428,8 @@ needs `ffmpeg`, `yt-dlp`, and Node.js on `PATH`; if one is missing or
 too old, playback fails. Run `ffmpeg -version` and `yt-dlp --version` in a
 terminal to check them. The log header shows which versions Meiro found.
 
-**Linux does not start.** Meiro needs GTK 3 and WebKitGTK 4.1. Install them
-with your package manager.
+**Linux does not start.** Meiro needs GTK 4.14 or later and a Vulkan driver.
+Install them with your package manager.
 
 **The Linux tray icon is missing, or Open Meiro does not restore the window.**
 The tray needs a desktop panel that supports StatusNotifier icons. GNOME may
@@ -512,6 +515,8 @@ What Meiro keeps on your device:
 - **Settings**, **listening history** (the latest plays, used for History and
   the stats), and the **playback state**, in the app's user data folder.
   Settings has a button to clear the history.
+- **The last Home page**, in a file readable only by your user, so that it
+  shows at once at the next start. **Sign out** and switching accounts delete it.
 - **Your session**, if you sign in, in a file readable only by your user,
   encrypted with a key in the system credential store when there is one.
   **Sign out** removes it.

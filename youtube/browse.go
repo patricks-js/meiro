@@ -2,7 +2,6 @@ package youtube
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,15 +10,15 @@ import (
 )
 
 type BrowseResult struct {
-	Title             string         `json:"title,omitempty"`
-	Thumbnail         string         `json:"thumbnail,omitempty"`
-	Description       string         `json:"description,omitempty"`
-	Items             []MusicItem    `json:"items"`
-	Sections          []MusicSection `json:"sections,omitempty"`
-	ContinuationToken string         `json:"continuationToken,omitempty"`
-	Library           LibraryState   `json:"-"`
-	Subscription      Subscription   `json:"-"`
-	QueuePlaylistID   string         `json:"queuePlaylistId,omitempty"`
+	Title             string
+	Thumbnail         string
+	Description       string
+	Items             []MusicItem
+	Sections          []MusicSection
+	ContinuationToken string
+	Library           LibraryState
+	Subscription      Subscription
+	QueuePlaylistID   string
 }
 
 func pageHeading(root any) (title, thumbnail string) {
@@ -62,11 +61,11 @@ func responsiveBrowseHeader(root any) *jsonObject {
 }
 
 type MusicSection struct {
-	Title             string      `json:"title,omitempty"`
-	Kind              string      `json:"kind"`
-	Items             []MusicItem `json:"items"`
-	ContinuationToken string      `json:"continuationToken,omitempty"`
-	MoreID            string      `json:"moreId,omitempty"`
+	Title             string
+	Kind              string
+	Items             []MusicItem
+	ContinuationToken string
+	MoreID            string
 }
 
 // quickPicksPages is how many more pages of the home feed to read for its
@@ -105,16 +104,23 @@ func (c *Client) GetHomeFeed(ctx context.Context) (*BrowseResult, error) {
 	return result, nil
 }
 
-// leadWithQuickPicks moves Quick picks to the front, and reports whether the
-// feed has it.
+// leadWithQuickPicks moves Quick picks to the front, after Speed dial when the
+// feed has it, and reports whether the feed has Quick picks.
 func (r *BrowseResult) leadWithQuickPicks() bool {
 	at := slices.IndexFunc(r.Sections, isQuickPicks)
 	if at < 0 {
 		return false
 	}
+	front := 0
+	if len(r.Sections) > 0 && r.Sections[0].Kind == SpeedDialKind {
+		front = 1
+	}
+	if at <= front {
+		return true
+	}
 	section := r.Sections[at]
-	copy(r.Sections[1:at+1], r.Sections[:at])
-	r.Sections[0] = section
+	copy(r.Sections[front+1:at+1], r.Sections[front:at])
+	r.Sections[front] = section
 	return true
 }
 
@@ -133,36 +139,40 @@ func (c *Client) GetHistory(ctx context.Context) (*BrowseResult, error) {
 	return c.browse(ctx, "FEmusic_history")
 }
 
-func (c *Client) StreamLibrary(ctx context.Context, progress func(*BrowseResult)) (*BrowseResult, error) {
+// PageReader reads the page of a continuation token, as ContinueBrowse does.
+type PageReader func(ctx context.Context, token string) (*BrowseResult, error)
+
+// StreamLibrary reads every page of the library, with more after the first.
+// Before each page after the first it calls progress, unless that is nil, with
+// what nothing will come in front of: the shelves up to the first that has more
+// to load. The items belong to the result, so progress must not keep them to
+// write to.
+func (c *Client) StreamLibrary(ctx context.Context, more PageReader, progress func(*BrowseResult)) (*BrowseResult, error) {
 	result, err := c.GetLibrary(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if progress != nil && (result.ContinuationToken != "" || slices.ContainsFunc(result.Sections, func(s MusicSection) bool { return s.ContinuationToken != "" })) {
-		progress(result.snapshot())
-	}
-	if err := c.drainBrowse(ctx, result, "library", progress); err != nil {
+	if err := drainBrowse(ctx, result, more, progress); err != nil {
 		return result, err
 	}
 	return result, nil
 }
 
-func (r *BrowseResult) snapshot() *BrowseResult {
-	copied := *r
-	copied.Items = slices.Clip(r.Items)
-	copied.Sections = slices.Clone(r.Sections)
-	for index := range copied.Sections {
-		copied.Sections[index].Items = slices.Clip(copied.Sections[index].Items)
-	}
-	return &copied
-}
-
 const drainConcurrency = 4
 
-func (c *Client) drainBrowse(ctx context.Context, result *BrowseResult, label string, progress func(*BrowseResult)) error {
+func drainBrowse(ctx context.Context, result *BrowseResult, more PageReader, progress func(*BrowseResult)) error {
 	queue := browseContinuationQueue(result)
 	seen := make(map[string]struct{})
 	for len(queue) > 0 {
+		if progress != nil {
+			end := len(result.Sections)
+			for _, continuation := range queue {
+				if continuation.section >= 0 {
+					end = min(end, continuation.section+1)
+				}
+			}
+			progress(&BrowseResult{Sections: slices.Clone(result.Sections[:end])})
+		}
 		var level []browseContinuation
 		exceeded := false
 		for _, continuation := range queue {
@@ -177,7 +187,7 @@ func (c *Client) drainBrowse(ctx context.Context, result *BrowseResult, label st
 			level = append(level, continuation)
 		}
 		queue = nil
-		pages, errs := c.continueAll(ctx, level)
+		pages, errs := continueAll(ctx, level, more)
 		for i, continuation := range level {
 			if errs[i] != nil {
 				return errs[i]
@@ -204,10 +214,7 @@ func (c *Client) drainBrowse(ctx context.Context, result *BrowseResult, label st
 			}
 		}
 		if exceeded {
-			return fmt.Errorf("youtube: %s exceeded 1000 continuation pages", label)
-		}
-		if progress != nil && len(queue) > 0 {
-			progress(result.snapshot())
+			return errors.New("youtube: library exceeded 1000 continuation pages")
 		}
 	}
 	result.ContinuationToken = ""
@@ -217,11 +224,11 @@ func (c *Client) drainBrowse(ctx context.Context, result *BrowseResult, label st
 	return nil
 }
 
-func (c *Client) continueAll(ctx context.Context, continuations []browseContinuation) ([]*BrowseResult, []error) {
+func continueAll(ctx context.Context, continuations []browseContinuation, more PageReader) ([]*BrowseResult, []error) {
 	pages := make([]*BrowseResult, len(continuations))
 	errs := make([]error, len(continuations))
 	if len(continuations) == 1 {
-		pages[0], errs[0] = c.ContinueBrowse(ctx, continuations[0].token)
+		pages[0], errs[0] = more(ctx, continuations[0].token)
 		return pages, errs
 	}
 	var group sync.WaitGroup
@@ -231,7 +238,7 @@ func (c *Client) continueAll(ctx context.Context, continuations []browseContinua
 		group.Add(1)
 		go func() {
 			defer func() { <-slots; group.Done() }()
-			pages[i], errs[i] = c.ContinueBrowse(ctx, continuation.token)
+			pages[i], errs[i] = more(ctx, continuation.token)
 		}()
 	}
 	group.Wait()
@@ -246,18 +253,18 @@ func (c *Client) ContinueBrowse(ctx context.Context, token string) (*BrowseResul
 	if err != nil {
 		return nil, err
 	}
-	return c.newBrowseResult(raw), nil
+	return browseResult(decodeResponse(raw)), nil
 }
 
 func (c *Client) GetArtist(ctx context.Context, artistID string) (*BrowseResult, error) {
-	if !strings.HasPrefix(artistID, "UC") && !strings.HasPrefix(artistID, "FEmusic_library_privately_owned_artist") {
+	if !isArtistID(artistID) {
 		return nil, fmt.Errorf("youtube: invalid artist ID %q", artistID)
 	}
 	return c.browse(ctx, artistID)
 }
 
 func (c *Client) GetAlbum(ctx context.Context, albumID string) (*BrowseResult, error) {
-	if !strings.HasPrefix(albumID, "MPR") && !strings.HasPrefix(albumID, "FEmusic_library_privately_owned_release") {
+	if !isAlbumID(albumID) {
 		return nil, fmt.Errorf("youtube: invalid album ID %q", albumID)
 	}
 	raw, err := c.execute(ctx, "browse", map[string]any{"browseId": albumID})
@@ -354,10 +361,6 @@ func (c *Client) GetPodcast(ctx context.Context, showID string) (*BrowseResult, 
 	root := decodeResponse(raw)
 	result := episodePage(browseResult(root))
 	if header := findRenderer(root, "musicResponsiveHeaderRenderer"); header != nil {
-		if result.Title == "" {
-			result.Title = rendererText(header.get("title"))
-			result.Thumbnail = rendererThumbnail(header.get("thumbnail"))
-		}
 		if shelf, ok := nestedObject(header.get("description"), "musicDescriptionShelfRenderer"); ok {
 			result.Description = strings.Join(strings.Fields(rendererText(shelf.get("description"))), " ")
 		}
@@ -379,10 +382,6 @@ func episodePage(result *BrowseResult) *BrowseResult {
 		result.ContinuationToken = result.Sections[len(result.Sections)-1].ContinuationToken
 	}
 	return result
-}
-
-func (c *Client) newBrowseResult(raw json.RawMessage) *BrowseResult {
-	return browseResult(decodeResponse(raw))
 }
 
 func browseResult(root any) *BrowseResult {
@@ -469,38 +468,20 @@ func appendedContinuationToken(root any) string {
 }
 
 func continuationToken(root any) string {
-	var walk func(any) string
-	walk = func(value any) string {
-		switch node := value.(type) {
-		case []any:
-			for _, child := range node {
-				if token := walk(child); token != "" {
-					return token
-				}
-			}
-		case *jsonObject:
-			if command, ok := node.get("continuationCommand").(*jsonObject); ok {
-				if token, ok := command.get("token").(string); ok && token != "" {
-					return token
-				}
-			}
-			if next, ok := node.get("nextContinuationData").(*jsonObject); ok {
-				if token, ok := next.get("continuation").(string); ok && token != "" {
-					return token
-				}
-			}
-			if token, ok := node.get("continuation").(string); ok && token != "" {
+	return firstMatch(root, func(node *jsonObject) string {
+		if command, ok := node.get("continuationCommand").(*jsonObject); ok {
+			if token, ok := command.get("token").(string); ok && token != "" {
 				return token
 			}
-			for _, member := range node.members {
-				if token := walk(member.value); token != "" {
-					return token
-				}
+		}
+		if next, ok := node.get("nextContinuationData").(*jsonObject); ok {
+			if token, ok := next.get("continuation").(string); ok && token != "" {
+				return token
 			}
 		}
-		return ""
-	}
-	return walk(root)
+		token, _ := node.get("continuation").(string)
+		return token
+	})
 }
 
 func (c *Client) browse(ctx context.Context, browseID string) (*BrowseResult, error) {
@@ -508,5 +489,5 @@ func (c *Client) browse(ctx context.Context, browseID string) (*BrowseResult, er
 	if err != nil {
 		return nil, err
 	}
-	return c.newBrowseResult(raw), nil
+	return browseResult(decodeResponse(raw)), nil
 }

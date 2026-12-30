@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"log"
+	"reflect"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ type lyricsState struct {
 	total   time.Duration
 	text    string
 	synced  []lyrics.Line
+	version int // counts the changes of synced
 	footer  string
 	err     string
 	explain *ui.Signal[bool]
@@ -58,7 +60,7 @@ func (a *app) loadLyrics() {
 	if id == "" || (sameTrack && lookupIsFinal) {
 		return
 	}
-	if again := l.videoID == id; !again {
+	if !sameTrack {
 		l.text, l.footer, l.err, l.synced = "", "", "", nil
 		a.nowPlaying.lyricsFollow.reset()
 		a.nowPlaying.miniLyricsFollow.reset()
@@ -71,10 +73,19 @@ func (a *app) loadLyrics() {
 	l.videoID, l.total = id, total
 	a.touch(a.t.lyrics)
 	startTask(a, &l.load, panelTimeout, func(ctx context.Context) (loadedLyrics, error) {
+		ctx = lyrics.WithEarly(ctx, func(r lyrics.Result) {
+			a.update(func() {
+				// Text without timing gains nothing from an upgrade that moves it.
+				if ctx.Err() == nil && !a.settings.StaticLyrics {
+					a.showLyrics(loadedLyrics{text: cmp.Or(strings.TrimSpace(r.Plain), lyrics.Text(r.Synced)), footer: "Source: " + cmp.Or(r.Source, "Better Lyrics"), synced: r.Synced})
+					a.touch(a.t.lyrics)
+				}
+			})
+		})
 		return findLyrics(ctx, a.lyricsSource, client, item, total)
 	}, func(found loadedLyrics, err error) {
 		defer a.touch(a.t.lyrics)
-		l.text, l.footer, l.synced = found.text, found.footer, found.synced
+		a.showLyrics(found)
 		switch {
 		case l.text != "" || len(l.synced) > 0:
 		case err != nil:
@@ -83,6 +94,16 @@ func (a *app) loadLyrics() {
 			l.err = "No lyrics for this song."
 		}
 	})
+}
+
+func (a *app) showLyrics(found loadedLyrics) {
+	l := &a.nowPlaying.lyrics
+	if !reflect.DeepEqual(l.synced, found.synced) {
+		l.version++
+		a.nowPlaying.lyricsFollow.refollow()
+		a.nowPlaying.miniLyricsFollow.refollow()
+	}
+	l.text, l.footer, l.synced, l.err = found.text, found.footer, found.synced, ""
 }
 
 func (a *app) refreshLyrics() {
@@ -109,13 +130,6 @@ func (a *app) prefetchNextLyrics() {
 	if item.VideoID == "" || item.VideoID == a.current.Peek().VideoID || item.IsEpisode() {
 		return
 	}
-	a.prefetchLyrics(item)
-}
-
-func (a *app) prefetchLyrics(item youtube.MusicItem) {
-	if a.lyricsSource == nil || item.VideoID == "" || item.IsEpisode() {
-		return
-	}
 	if item.Artist == "" {
 		item = a.withKnownCredits(item)
 	}
@@ -127,8 +141,10 @@ func (a *app) prefetchLyrics(item youtube.MusicItem) {
 func findLyrics(ctx context.Context, lookup lyrics.Source, client *youtube.Client, item youtube.MusicItem, total time.Duration) (loadedLyrics, error) {
 	var found, plain loadedLyrics
 	var lookupErr error
-	if total <= 0 {
-		total = parseDuration(item.Duration)
+	// The engine keys its cache by whole seconds, and the prefetch knew only the
+	// listed length, which the player's can miss by a second.
+	if listed := parseDuration(item.Duration); total <= 0 || listed > 0 && (total-listed).Abs() < 2*time.Second {
+		total = listed
 	}
 	if lookup != nil {
 		got, err := lookup(ctx, lyrics.Query{Title: item.Title, Artist: item.Artist, Album: item.Album, Duration: total})
@@ -176,7 +192,7 @@ func findLyrics(ctx context.Context, lookup lyrics.Source, client *youtube.Clien
 			found.footer = footer
 		}
 	}
-	found.text = plain.text
+	found.text, found.footer = plain.text, cmp.Or(found.footer, plain.footer)
 	defer func() {
 		log.Printf("lyrics: video_id=%s title=%q artist=%q album=%q total=%s -> %s, synced_lines=%d plain_chars=%d",
 			item.VideoID, item.Title, item.Artist, item.Album, total, found.footer, len(found.synced), len(found.text))
@@ -197,6 +213,7 @@ type lyricsKey struct {
 	timed, synced bool
 	footer        string
 	textLen       int
+	version       int
 }
 
 func (a *app) lyricsView(follow *lyricFollow) {
@@ -205,13 +222,13 @@ func (a *app) lyricsView(follow *lyricFollow) {
 		a.t.lyrics.Get()
 		a.t.settings.Get()
 		switch {
-		case l.load.busy():
+		case l.load.busy() && len(l.synced) == 0:
 			return lyricsKey{}
 		case l.err != "":
 			return lyricsKey{state: 1, err: l.err}
 		}
 		timed := len(l.synced) > 0
-		return lyricsKey{state: 2, videoID: l.videoID, timed: timed, synced: timed && !a.settings.StaticLyrics, footer: l.footer, textLen: len(l.text)}
+		return lyricsKey{state: 2, videoID: l.videoID, timed: timed, synced: timed && !a.settings.StaticLyrics, footer: l.footer, textLen: len(l.text), version: l.version}
 	}, func(k lyricsKey) {
 		sc := m3.Live()
 		switch k.state {
@@ -221,7 +238,7 @@ func (a *app) lyricsView(follow *lyricFollow) {
 			a.message(m3.IconLyrics, k.err, "", "", nil)
 		default:
 			if k.timed {
-				a.lyricsModes(k.synced)
+				a.lyricsModes()
 			}
 			if k.synced {
 				a.syncedLyrics(follow)
@@ -239,23 +256,18 @@ func (a *app) lyricsView(follow *lyricFollow) {
 	})
 }
 
-func (a *app) lyricsModes(synced bool) {
+func (a *app) lyricsModes() {
 	sc := m3.Live()
 	l := &a.nowPlaying.lyrics
 	ui.Row().Style(s.Padding(0, 16, 0), s.Gap(18), s.Align(s.Center)).Children(func() {
 		ui.Icon(m3.IconSchedule).Style(s.FontSize(18), s.TextColor(sc.OnSurfaceVariant))
-		on := ui.NewSignal(synced)
-		ui.Watch(on.Get, func(v, _ bool) {
-			if v == !a.settings.StaticLyrics {
-				return
-			}
+		on := settingSignal(a, func() bool { return !a.settings.StaticLyrics }, func(v bool) {
 			a.settings.StaticLyrics = !v
-			if !a.settings.StaticLyrics {
+			if v {
 				a.nowPlaying.lyricsFollow.refollow()
 				a.nowPlaying.miniLyricsFollow.refollow()
 			}
 			a.saveSettings()
-			a.sync()
 		})
 		m3.CompactSwitch(on, "Synced lyrics").Tooltip("Synced lyrics")
 		ui.Box().Style(s.Grow(1))
@@ -433,11 +445,7 @@ func (a *app) lyricLine(line lyrics.Line, i int, now *ui.Memo[int]) ui.Element {
 	row := ui.ButtonBase().Key(i)
 	row.Style(s.Width(s.Fill), s.Padding(8, 14), s.Radius(m3.Large), s.Justify(s.Start), s.Cursor(s.CursorPointer),
 		s.Dynamic(func() s.Attr {
-			c := lit()
-			return s.Of(s.Background(m3.StateFill(s.Transparent, c, false, false, row.FocusVisible())),
-				s.Hover(s.Background(m3.StateFill(s.Transparent, c, true, false, false))),
-				s.Pressed(s.Background(m3.StateFill(s.Transparent, c, false, true, false))),
-				s.FocusVisible(s.Background(m3.StateFill(s.Transparent, c, false, false, true))))
+			return stateFills(row, s.Transparent, lit())
 		}),
 		ui.LiveOpacity(opacity), s.Origin(0, 0.5), ui.LivePose(ui.AnimatedPose{Scale: size})).Label(text)
 	row.Children(func() {
@@ -465,8 +473,8 @@ func (a *app) lyricLine(line lyrics.Line, i int, now *ui.Memo[int]) ui.Element {
 	return row
 }
 
-// followPos is the position the lyrics follow: the player's, as it was in
-// 0.11.1, read again as the playback ticks (a.pos moves with each tick).
+// followPos is the position the lyrics follow: the player's, read
+// again as the playback ticks (a.pos moves with each tick).
 func (a *app) followPos() time.Duration {
 	a.pos.Get()
 	a.current.Get()

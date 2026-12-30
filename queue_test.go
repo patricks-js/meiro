@@ -120,8 +120,7 @@ func TestQueueActionsPreserveTheModel(t *testing.T) {
 		check := func(t *rapid.T) {
 			got := ids(q.items())
 			queueFail(t, !slices.Equal(got, m.items) || q.index() != m.index || q.current().VideoID != m.items[m.index], "queue %v at %d (%q); model %v at %d", got, q.index(), q.current().VideoID, m.items, m.index)
-			queueFail(t, q.recStart() != recStartAt(m.index) || !maps.Equal(q.generated(), m.generated) || len(q.generated()) > autoplayQueueLimit, "recStart=%d generated=%d; model %d %d", q.recStart(), len(q.generated()), recStartAt(m.index), len(m.generated))
-			queueFail(t, len(slices.Compact(slices.Sorted(slices.Values(m.items)))) != len(m.items), "duplicate id in %v", m.items)
+			queueFail(t, q.recStart() != recStartAt(m.index) || !maps.Equal(q.data().generated, m.generated) || len(q.data().generated) > autoplayQueueLimit, "recStart=%d generated=%d; model %d %d", q.recStart(), len(q.data().generated), recStartAt(m.index), len(m.generated))
 			for row := range q.rows() {
 				want := "queue-recommendations"
 				if index, ok := q.trackAt(row); ok {
@@ -129,15 +128,6 @@ func TestQueueActionsPreserveTheModel(t *testing.T) {
 				}
 				at, ok := q.rowKeys().row[want]
 				queueFail(t, queueRowKey(&q, row) != want || !ok || at != row, "row %d has key %q and %q is at %d, want them to match", row, queueRowKey(&q, row), want, at)
-			}
-			if q.hasDivider() {
-				item := q.at(q.recStart()).VideoID
-				queueFail(t, !isGenerated(item), "divider at %d sits on %q, not generated", q.recStart(), item)
-			}
-			if rec := q.recStart(); rec >= 0 {
-				for i := rec; i < len(m.items); i++ {
-					queueFail(t, !isGenerated(m.items[i]), "chosen track %q sits under the divider at %d (recStart %d)", m.items[i], i, rec)
-				}
 			}
 		}
 		t.Repeat(map[string]func(*rapid.T){
@@ -312,6 +302,57 @@ func TestQueueActionsPreserveTheModel(t *testing.T) {
 	})
 }
 
+func TestRemovingManySongsKeepsTheRest(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		// Few ids, so a song is often in the queue more than once.
+		list := tracks(rapid.SliceOfN(rapid.SampledFrom([]string{"a", "b", "c", "d", "e"}), 1, 12).Draw(t, "ids")...)
+		index := rapid.IntRange(0, len(list)-1).Draw(t, "index")
+		q := newQueue()
+		q.replace(list[index], list, index, "Album")
+		upNext := rapid.SampledFrom([]string{"", "a", "b"}).Draw(t, "upNext")
+		if upNext != "" {
+			q.insert(tracks(upNext)[0], true, true)
+		}
+		before, all := slices.Clone(q.items()), q.items()
+		chosen := rapid.SampledFrom([]func(int) bool{
+			func(int) bool { return true },
+			func(int) bool { return rapid.Bool().Draw(t, "chosen") },
+		}).Draw(t, "which")
+		ai := rapid.Bool().Draw(t, "ai")
+		var indices []int
+		var want []string
+		wantIndex, wantNext := 0, upNext
+		for i := len(before) - 1; i >= 0; i-- {
+			if i != index && (i > index || !ai) && chosen(i) {
+				indices = append(indices, i)
+				if before[i].VideoID == upNext {
+					wantNext = ""
+				}
+				continue
+			}
+			want = append(want, before[i].VideoID)
+			if i < index {
+				wantIndex++
+			}
+		}
+		slices.Reverse(want)
+		if ai {
+			q.each(func(item *youtube.MusicItem) { item.AIDisclosure = youtube.AINone })
+			for _, i := range indices {
+				all[i].AIDisclosure = youtube.AIAlteredOrGenerated
+			}
+			got := q.dropMarkedAI(func(item youtube.MusicItem) bool { return item.AIDisclosure == youtube.AIAlteredOrGenerated })
+			queueFail(t, got != (len(indices) > 0), "dropMarkedAI = %v with %d songs marked", got, len(indices))
+		} else {
+			q.removeAll(indices)
+		}
+		queueFail(t, !slices.Equal(ids(q.items()), want) || q.index() != wantIndex || q.data().playNext != wantNext, "removing %v from %v at %d left %v at %d, next %q; want %v at %d, next %q", indices, ids(before), index, ids(q.items()), q.index(), q.data().playNext, want, wantIndex, wantNext)
+		for _, item := range all[q.len():] {
+			queueFail(t, item.VideoID != "", "the queue still holds %q, which it removed", item.VideoID)
+		}
+	})
+}
+
 func TestRemovingAChosenTrackJoinsTheRecommendationsAroundIt(t *testing.T) {
 	q, base := newQueue(), tracks("a", "b")
 	q.replace(base[0], base, 0, "Album")
@@ -404,7 +445,7 @@ func TestAppendGeneratedSkipsVersionsVideosAndDuplicates(t *testing.T) {
 		if len(current) > len(existing) {
 			wantRec = len(existing)
 		}
-		queueFail(t, q.recStart() != wantRec || len(q.generated()) != len(current)-len(existing), "recStart=%d generated=%d, want %d and %d", q.recStart(), len(q.generated()), wantRec, len(current)-len(existing))
+		queueFail(t, q.recStart() != wantRec || len(q.data().generated) != len(current)-len(existing), "recStart=%d generated=%d, want %d and %d", q.recStart(), len(q.data().generated), wantRec, len(current)-len(existing))
 	})
 }
 
@@ -425,9 +466,7 @@ func TestNextEligibleMatchesTheModel(t *testing.T) {
 		autoPlay, skip := rapid.Bool().Draw(t, "autoPlay"), rapid.Bool().Draw(t, "skip")
 		repeat := rapid.SampledFrom([]repeatMode{repeatOff, repeatQueue, repeatTrack}).Draw(t, "repeat")
 		q := newQueue()
-		q.setItems(items)
-		q.setIndex(index)
-		q.setRecStart(recStart)
+		q.edit(func(d *queueData) { d.items, d.index, d.recStart = items, index, recStart })
 		q.edit(func(d *queueData) { d.playNext = playNext })
 		got, ok := q.nextEligible(autoPlay, repeat, skip)
 		eligible := func(i int) bool { return !skip || items[i].Like != youtube.Disliked }

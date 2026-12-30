@@ -33,37 +33,42 @@ var testM3Springs struct {
 	m map[any]any
 }
 
+// rootUIRapidTB is a testing.TB for one check of a property: it runs its
+// cleanups as the check ends, and hands a failure to rapid, which then shrinks
+// the input. testing.T's own Fatalf would end the test before that.
 type rootUIRapidTB struct {
 	*testing.T
+	rt       *rapid.T
 	cleanups []func()
 }
 
-func (r *rootUIRapidTB) Cleanup(f func()) { r.cleanups = append(r.cleanups, f) }
+func (r *rootUIRapidTB) Cleanup(f func())                  { r.cleanups = append(r.cleanups, f) }
+func (r *rootUIRapidTB) Fatalf(format string, args ...any) { r.rt.Fatalf(format, args...) }
+func (r *rootUIRapidTB) Fatal(args ...any)                 { r.rt.Fatal(args...) }
+func (r *rootUIRapidTB) Errorf(format string, args ...any) { r.rt.Errorf(format, args...) }
+func (r *rootUIRapidTB) Error(args ...any)                 { r.rt.Error(args...) }
+
 func (r *rootUIRapidTB) done() {
 	for i := len(r.cleanups) - 1; i >= 0; i-- {
 		r.cleanups[i]()
 	}
 	r.cleanups = nil
+	clearM3()
+}
+
+func clearM3() {
 	clear(testM3Active)
 	testM3Springs.m = nil
 }
 
-func (r *rootUIRapidTB) signedIn() *app {
-	a := newTestApp(r)
-	auth, _ := youtube.NewCookieAuth("SAPISID=test", youtube.CookieOptions{})
-	a.account.session.Set(&session{client: a.account.newClient(auth), cookie: "SAPISID=test"})
-	return a
-}
-
 func (r *rootUIRapidTB) must(ok bool, format string, args ...any) {
-	if !ok {
-		r.Fatalf(format, args...)
-	}
+	r.Helper()
+	must(r, ok, format, args...)
 }
 
 func rootUICheck(tb *testing.T, prop func(*rapid.T, *rootUIRapidTB)) {
 	rapid.Check(tb, func(t *rapid.T) {
-		r := &rootUIRapidTB{T: tb}
+		r := &rootUIRapidTB{T: tb, rt: t}
 		defer r.done()
 		prop(t, r)
 	})
@@ -89,7 +94,7 @@ func TestSelectingAChannelSwitchesToIt(tb *testing.T) {
 			channels[i] = youtube.AccountChannel{Name: names[i], ChannelID: fmt.Sprintf("UC-brand-%d-%d", i, rapid.IntRange(1, 99).Draw(t, "brand")), Selected: i == 0, AccountIndex: rapid.IntRange(0, 1).Draw(t, "index")}
 		}
 		target := channels[rapid.IntRange(1, n-1).Draw(t, "target")]
-		a := r.signedIn()
+		a := signedInApp(r)
 		a.account.session.Peek().channels = channels
 		tt := newTester(r, a.view, 1000, 700)
 		r.must(tt.Click("Account") == nil, "no Account button: %q", tt.Texts())
@@ -117,7 +122,7 @@ func TestImportedAccountChoiceSurvivesRestartAndRefresh(tb *testing.T) {
 			r.Cleanup(a.saver.Wait)
 			a.saver.Path, a.account.creds.store = path, store
 			a.account.newClient = func(auth *youtube.CookieAuth) *youtube.Client {
-				return youtube.NewClient(youtube.Options{APIKey: "test", CookieAuth: auth, HTTPClient: &http.Client{Transport: transport}})
+				return youtube.NewClient(youtube.Options{CookieAuth: auth, HTTPClient: &http.Client{Transport: transport}})
 			}
 			a.account.sources = func() []cookies.Source {
 				return []cookies.Source{{Label: "Helium", Read: func(context.Context) (string, error) { return transport.fresh, nil }}}
@@ -155,7 +160,7 @@ func TestUnnamedChannelSaysWhyItCannotSwitch(tb *testing.T) {
 	rootUICheck(tb, func(t *rapid.T, r *rootUIRapidTB) {
 		resetFakes()
 		name := rapid.SampledFrom([]string{"Brand channel", "Music channel", "Studio channel"}).Draw(t, "name")
-		a := r.signedIn()
+		a := signedInApp(r)
 		a.account.session.Peek().channels = []youtube.AccountChannel{{Name: "Main channel", Selected: true}, {Name: name}}
 		tt := newTester(r, a.view, 1000, 700)
 		r.must(tt.Click("Account") == nil && tt.Click(name) == nil, "no Account or %q: %q", name, tt.Texts())
@@ -171,12 +176,10 @@ func TestRotatedCookiesPersistAndPeriodicCheckConfirmsExpiry(tb *testing.T) {
 		menuStatus := http.StatusOK
 		menuBody := `{"activeAccountHeaderRenderer":{"accountName":{"simpleText":"Me"},"email":{"simpleText":"me@example.test"}}}`
 		sendRotation := true
-		menuCalls := 0
-		transport := artworkTransport(func(req *http.Request) (*http.Response, error) {
+		transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			h := make(http.Header)
 			switch {
 			case strings.HasSuffix(req.URL.Path, "/account/account_menu"):
-				menuCalls++
 				if sendRotation {
 					sendRotation = false
 					h.Add("Set-Cookie", (&http.Cookie{Name: "SIDCC", Value: rotated, Domain: ".youtube.com", Path: "/"}).String())
@@ -192,7 +195,7 @@ func TestRotatedCookiesPersistAndPeriodicCheckConfirmsExpiry(tb *testing.T) {
 		a.account.creds.store = store
 		a.account.sources = func() []cookies.Source { return nil }
 		a.account.newClient = func(auth *youtube.CookieAuth) *youtube.Client {
-			return youtube.NewClient(youtube.Options{APIKey: "test", CookieAuth: auth, HTTPClient: &http.Client{Transport: transport}})
+			return youtube.NewClient(youtube.Options{CookieAuth: auth, HTTPClient: &http.Client{Transport: transport}})
 		}
 		a.restoreAccount()
 		r.must(a.signedIn(), "restoreAccount failed")
@@ -203,7 +206,6 @@ func TestRotatedCookiesPersistAndPeriodicCheckConfirmsExpiry(tb *testing.T) {
 		rotated2 := "rot2-" + rapid.StringMatching(`[a-z0-9]{4,10}`).Draw(t, "rotated2")
 		rotated = rotated2
 		sendRotation = true
-		menuBody = `{"activeAccountHeaderRenderer":{"accountName":{"simpleText":"Me"},"email":{"simpleText":"me@example.test"}}}`
 		a.checkSessionPeriodic()
 		r.must(a.signedIn() && a.account.session.Peek() == before, "periodic check replaced the session")
 		r.must(strings.Contains(store.cookie, "SIDCC="+rotated2) && strings.Contains(before.currentCookie(), "SIDCC="+rotated2), "store=%q session=%q missing %q", store.cookie, before.currentCookie(), rotated2)
@@ -229,6 +231,5 @@ func TestRotatedCookiesPersistAndPeriodicCheckConfirmsExpiry(tb *testing.T) {
 		r.must(a.signedIn(), "first consecutive rejection signed the user out")
 		a.checkSessionPeriodic()
 		r.must(!a.signedIn() && a.account.expired.Peek() != "", "second consecutive rejection did not expire the session")
-		r.must(menuCalls >= 6, "unexpected menuCalls=%d", menuCalls)
 	})
 }

@@ -38,12 +38,12 @@ func TestRetryAfterIsNeverNegative(t *testing.T) {
 func TestPrivateReadsAreNotRefusedWrites(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		auth, _ := NewCookieAuth("SAPISID=test", CookieOptions{})
-		endpoint, body := rapid.SampledFrom([]string{"browse", "continuation", "next", "playlist/create", "like/like", "subscription/subscribe"}).Draw(t, "endpoint"), rapid.SampledFrom([]string{`{"error":{"code":400}}`, `{"actions":[{"showEngagementPanelEndpoint":{}}]}`, `{}`}).Draw(t, "body")
+		endpoint, body := rapid.SampledFrom([]string{"browse", "next", "playlist/create", "like/like", "subscription/subscribe"}).Draw(t, "endpoint"), rapid.SampledFrom([]string{`{"error":{"code":400}}`, `{"actions":[{"showEngagementPanelEndpoint":{}}]}`, `{}`}).Draw(t, "body")
 		client := NewClient(Options{CookieAuth: auth, HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 		})}})
 		_, err := client.execute(PrivateRequest(context.Background()), endpoint, map[string]any{})
-		read := endpoint == "browse" || endpoint == "continuation" || endpoint == "next"
+		read := endpoint == "browse" || endpoint == "next"
 		if want := !read && body != `{}`; errors.Is(err, ErrCollectionWriteRefused) != want {
 			t.Fatalf("%s with %s: err %v, want refused=%t", endpoint, body, err, want)
 		}
@@ -68,6 +68,37 @@ func TestPrivatePlaylistOwnerAndTitleReadTheTabHeader(t *testing.T) {
 		track := collectionTrackPage(root, false, false)
 		if got := privatePlaylistOwner(root, requested); got != wantOwner || track.Title != "Mine" || len(track.Items) != 1 || track.Items[0].VideoID != videoID {
 			t.Fatalf("owner = %t want %t, page = %+v", got, wantOwner, track)
+		}
+	})
+}
+
+func TestCollectionSaveStateAcceptsAPageWithoutAHeader(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		body := rapid.SampledFrom([]string{`{}`, `{"contents":{}}`, `{"header":null}`, `{"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[]}}}`}).Draw(t, "body")
+		client := NewClient(Options{HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		})}})
+		_, state, err := client.CollectionSaveState(context.Background(), "PLany", rapid.Bool().Draw(t, "album"))
+		if err != nil || state != (LibraryState{}) {
+			t.Fatalf("%s: state = %+v, err = %v", body, state, err)
+		}
+	})
+}
+
+func TestTreeWalksPassOverNilObjects(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		var root any = (*jsonObject)(nil)
+		renderers := 0
+		for range rapid.IntRange(0, 5).Draw(t, "levels") {
+			members := []jsonMember{{key: "none", value: (*jsonObject)(nil)}, {key: "child", value: []any{(*jsonObject)(nil), root}}}
+			if rapid.Bool().Draw(t, "renderer") {
+				renderers++
+				members = append(members, jsonMember{key: "wanted", value: &jsonObject{}})
+			}
+			root = &jsonObject{members: members}
+		}
+		if all, first := findRenderers(root, "wanted"), findRenderer(root, "wanted"); len(all) != renderers || (first != nil) != (renderers > 0) {
+			t.Fatalf("found %d renderers, first %v, want %d", len(all), first, renderers)
 		}
 	})
 }

@@ -116,28 +116,21 @@ func (c *Client) CollectionSaveState(ctx context.Context, id string, album bool)
 	root := decodeResponse(raw)
 	title, _ := pageHeading(root)
 	header, _ := nestedObject(root, "header")
-	var source any = header
 	if header == nil {
-		source = responsiveBrowseHeader(root)
+		header = responsiveBrowseHeader(root)
+	}
+	if header == nil {
+		return title, LibraryState{}, nil
 	}
 	var state LibraryState
 	for _, name := range libraryToggles {
-		for _, toggle := range findRenderers(source, name) {
-			var target [2]string
-			var defaultStatus string
-			for index, name := range []string{"defaultServiceEndpoint", "toggledServiceEndpoint"} {
-				like, _ := nestedObject(toggle.get(name), "likeEndpoint")
-				endpoint, _ := nestedObject(like, "target")
-				target[index], _ = endpoint.get("playlistId").(string)
-				target[index] = strings.TrimPrefix(target[index], browsePlaylistPrefix)
-				if index == 0 {
-					defaultStatus, _ = like.get("status").(string)
-				}
-			}
-			if target[0] == "" && target[1] == "" {
+		for _, toggle := range findRenderers(header, name) {
+			target, defaultStatus := toggleTarget(toggle, "defaultServiceEndpoint")
+			toggled, _ := toggleTarget(toggle, "toggledServiceEndpoint")
+			if target == "" && toggled == "" {
 				continue
 			}
-			if target[0] != "" && target[1] != "" && target[0] != target[1] {
+			if target != "" && toggled != "" && target != toggled {
 				return title, LibraryState{}, nil
 			}
 			if _, explicit := toggle.get("isToggled").(bool); !explicit && defaultStatus != "LIKE" && defaultStatus != "INDIFFERENT" {
@@ -163,6 +156,9 @@ func findRenderers(root any, name string) []*jsonObject {
 				walk(child)
 			}
 		case *jsonObject:
+			if node == nil {
+				return
+			}
 			if renderer, ok := nestedObject(node, name); ok {
 				renderers = append(renderers, renderer)
 			}
@@ -180,7 +176,6 @@ type PlaylistBatchResult struct {
 	Duplicates *int
 }
 
-// playlistBatchPayload is the request shape to verify in a live mixed batch.
 func playlistBatchPayload(id string, videos []string) map[string]any {
 	actions := make([]map[string]string, 0, len(videos))
 	for _, video := range videos {
@@ -208,9 +203,6 @@ func collectionWriteRefused(raw json.RawMessage) bool {
 }
 
 func playlistBatchResult(raw json.RawMessage, videos []string) (PlaylistBatchResult, error) {
-	if collectionWriteRefused(raw) {
-		return PlaylistBatchResult{}, ErrCollectionWriteRefused
-	}
 	var reply struct {
 		Status  string `json:"status"`
 		Results []struct {
@@ -334,7 +326,7 @@ func collectionTrackRows(rows []any) []MusicItem {
 		for _, member := range row.members {
 			switch member.key {
 			case "musicResponsiveListItemRenderer", "playlistVideoRenderer", "playlistPanelVideoRenderer":
-				if item, _, ok := parseMusicRenderer(member.key, member.value); ok && item.VideoID != "" && item.Kind != KindEpisode {
+				if item, ok := parseMusicRenderer(member.key, member.value); ok && item.VideoID != "" && item.Kind != KindEpisode {
 					items = append(items, item)
 				}
 			}

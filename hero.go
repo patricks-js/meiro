@@ -35,29 +35,18 @@ func (a *app) heroBody(k heroKey) {
 		artRadius = m3.Full
 	}
 	wash := m3.Mix(sc.PrimaryContainer, sc.Surface, 0.45)
-	artSize, gap, titleRole := float32(220), float32(28), m3.DisplaySmall
+	artSize, gap, titleRole, buttons := float32(220), float32(28), m3.DisplaySmall, m3.Medium56
 	if k.narrow {
-		artSize, gap, titleRole = 150, 20, m3.HeadlineMedium
+		artSize, gap, titleRole, buttons = 150, 20, m3.HeadlineMedium, m3.Small40
 	}
-	buttons := m3.Medium56
-	if k.narrow {
-		buttons = m3.Small40
-	}
-	showMenu := func() { a.menu.show("hero", false, 0, 0) }
 	ui.Row().Style(s.Padding(8, pageGutter, 28), s.Gap(gap), s.Align(s.End), s.Dynamic(func() s.Attr { return ui.GradientFill(ui.LinearGradient{From: wash(), To: sc.Surface(), Angle: 180}) })).Children(func() {
 		art := a.art(d.art, 448, artSize, artRadius, func() {
 			catcher := ui.ButtonBase().Key("hero-art").Style(s.Width(artSize), s.Height(artSize), s.Attach(s.AnchorTopLeft, s.AnchorTopLeft), s.Radius(artRadius), s.Background(s.Transparent)).Label("More options for " + d.title)
-			catcher.OnPointer(func(ev ui.PointerEvent) {
-				if ev.Kind == ui.PointerPress && ev.Button == 1 {
-					a.menu.show("hero", true, ev.X, ev.Y)
-					a.sync()
-				}
-			})
-			catcher.OnClick(a.on(showMenu))
-			catcher.OnShortcut(ui.Shift, ui.KeyF10, a.on(showMenu))
+			catcher.OnPointer(a.menuPointer(catcher, "hero"))
+			catcher.OnClick(a.on(func() { a.menu.show("hero", false, 0, 0) }))
+			a.menuShortcut(catcher, "hero")
 			ui.Show(a.menuOpen("hero"), func() {
-				pointer, has := a.menu.pointerAnchor("hero")
-				a.heroMenu(a.menu.anchor(catcher, pointer, has))
+				a.heroMenu(a.menu.anchor("hero", catcher))
 			})
 		})
 		if a.cover.match.card != "" && a.cover.kind == r.target && a.cover.id == id {
@@ -165,7 +154,7 @@ func (a *app) playlistSort() {
 				label, icon = "Sort ascending", m3.IconArrowDown
 			}
 			m3.IconButton(m3.IconButtonSpec{Icon: icon, Label: label, Kind: m3.StandardIcon, Size: m3.Small40, Key: "playlist-sort-direction", OnClick: a.on(func() {
-				a.detailSort.flip()
+				a.detailSort.desc = !a.detailSort.desc
 				a.page.Peek().touch()
 			})})
 		})
@@ -188,7 +177,7 @@ func (a *app) playlistSortField() {
 		m3.Menu(anchor, open, 220, func() {
 			for _, field := range []playlistSortField{playlistSortOriginal, playlistSortTitle, playlistSortArtist, playlistSortDuration} {
 				m3.MenuItem(playlistSort{field: field}.label(), nil).OnClick(a.on(func() {
-					a.detailSort.choose(field)
+					a.detailSort.field = field
 					open.Set(false)
 					a.detailSortOpen = false // the field is made anew as the sort changes
 					a.page.Peek().touch()

@@ -31,10 +31,10 @@ const (
 // topic.go); everything that changes inside them is bound to signals.
 //
 //	window
-//	├─ rail            region: signed in, key hints
+//	├─ rail            region: key hints
 //	├─ sheet           bindings: tint, title bar, now playing covering
 //	│  ├─ mode region  region: panel closed / open / closing
-//	│  │  ├─ top bar   persistent row; left region by page; right region by theme
+//	│  │  ├─ top bar   persistent row; left region by page
 //	│  │  ├─ page      region: location, sign-in gate
 //	│  │  ├─ pull      region: a pull is on
 //	│  │  └─ player bar region: something is loaded
@@ -187,8 +187,6 @@ func (a *app) routeAt(location string) (*route, string) {
 	return matchRoute(path)
 }
 
-type railKey struct{ signedIn, hints bool }
-
 func (a *app) rail(bar ui.Reader[ui.TitleBar]) {
 	selected := ui.NewMemo(func() string {
 		r, _ := a.routeAt(a.loc.Get())
@@ -198,17 +196,15 @@ func (a *app) rail(bar ui.Reader[ui.TitleBar]) {
 		return navID(r.nav)
 	})
 	expanded := derive(func() bool { return a.settings.RailExpanded }, a.t.settings)
-	region(a, "the rail", func() railKey {
-		return railKey{a.account.session.Get() != nil, a.hints.Get()}
-	}, func(k railKey) {
+	region(a, "the rail", a.hints.Get, func(hints bool) {
 		var items, footer []m3.NavItem
 		for i := range routes {
 			r := &routes[i]
-			if r.rail == nil || r.rail.withAccount && !k.signedIn {
+			if r.rail == nil {
 				continue
 			}
 			item := m3.NavItem{ID: navID(r.id), Label: r.rail.label, Icon: r.rail.icon, Selected: r.rail.filled}
-			if r.rail.action != "" && k.hints {
+			if r.rail.action != "" && hints {
 				item.Hint = a.hintParts(r.rail.action)
 			}
 			if r.rail.footer {
@@ -266,7 +262,7 @@ func (a *app) sheet(bar ui.Reader[ui.TitleBar]) {
 	ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Height(top), s.Background(tint)).DragWindow()
 	ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Width(sheetInset), s.Background(tint))
 	ui.Box().Style(s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0), s.Height(sheetInset), s.Background(tint))
-	for _, at := range []s.Attr{s.Of(s.Top(0), s.Left(0)), s.Of(s.Top(0), s.Right(0)), s.Of(s.Bottom(0), s.Left(0)), s.Of(s.Bottom(0), s.Right(0))} {
+	for _, at := range sheetCornerPlaces {
 		ui.Box().Style(s.Position(s.Absolute), at, s.Width(sheetCorner), s.Height(sheetCorner), s.Background(tint))
 	}
 	covering := derive(func() bool { return a.nowPlaying.open.Get() && !a.nowPlaying.closing.Get() })
@@ -293,9 +289,6 @@ func (a *app) sheet(bar ui.Reader[ui.TitleBar]) {
 				a.sheetContents()
 				a.nowPlayingView()
 			case pageOnly:
-				a.nowPlaying.playerShown = false
-				a.sheetContents()
-			default:
 				a.nowPlaying.playerShown = false
 				a.sheetContents()
 			}
@@ -421,7 +414,7 @@ func (a *app) pageContents() {
 		page := a.page.Get()
 		r, _ := a.routeAt(loc)
 		if r.needsAccount != nil && !signedIn {
-			return pageKey{loc, true, a.account.expired.Get(), nil}
+			return pageKey{loc, true, a.account.expired.Get(), page}
 		}
 		return pageKey{loc: loc, page: page}
 	}, func(k pageKey) {
@@ -429,25 +422,27 @@ func (a *app) pageContents() {
 		from := a.pageShown
 		a.pageShown = k.loc
 		dir := pageSlide(from, k.loc, reduceMotion(ui.Current()))
-		ui.Column().Style(pageFrame(dir, from != "" && from != k.loc)).Children(func() { a.pageBody(k, r) })
+		ui.Column().Style(pageFrame(dir, from != "" && from != k.loc)).Children(func() { a.pageBody(r) })
 	})
 }
 
-func (a *app) pageBody(k pageKey, r *route) {
-	switch {
-	case k.gated:
-		prompt := *r.needsAccount
-		if k.expired != "" {
-			prompt = signInPrompt{m3.IconLogin, "Your session expired", "Sign in again to see " + prompt.what + ".", prompt.what}
-		}
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-			a.message(prompt.icon, prompt.title, prompt.body, "Sign in", a.on(a.openSignIn))
-		})
-	case r.view != nil:
+func (a *app) pageBody(r *route) {
+	if r.view != nil {
 		r.view(a)
-	default:
-		a.pageList()
+		return
 	}
+	a.pageList()
+}
+
+// signInMessage asks to sign in for what the page shows of an account. The
+// page is made anew as the session ends or expires.
+func (a *app) signInMessage() {
+	r, _ := a.route()
+	prompt := *r.needsAccount
+	if a.account.expired.Peek() != "" {
+		prompt = signInPrompt{m3.IconLogin, "Your session expired", "Sign in again to see " + prompt.what + ".", prompt.what}
+	}
+	a.message(prompt.icon, prompt.title, prompt.body, "Sign in", a.on(a.openSignIn))
 }
 
 func (a *app) clearance() float32 {
@@ -515,6 +510,11 @@ func (a *app) topBar() {
 	})
 }
 
+// stateLayer is the background of a clear button in each of its states.
+var stateLayer = s.Of(s.Background(s.Transparent), s.FocusVisible(s.Background(s.Palette.Text.Alpha(m3.StateFocus))),
+	s.Hover(s.Background(s.Palette.Text.Alpha(m3.StateHover))),
+	s.Pressed(s.Background(s.Palette.Text.Alpha(m3.StatePress))))
+
 func (a *app) message(icon *ui.SVG, title, body, action string, run func()) {
 	sc := m3.Live()
 	ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(56, 32)).Children(func() {
@@ -536,24 +536,18 @@ func (a *app) message(icon *ui.SVG, title, body, action string, run func()) {
 func sheetCorners(tint func() s.Color) {
 	n := float32(m3.ExtraLarge) * sheetReach
 	for i, corner := range sheetCornerShapes {
-		var at s.Attr
-		switch i {
-		case 0:
-			at = s.Of(s.Top(0), s.Left(0))
-		case 1:
-			at = s.Of(s.Top(0), s.Right(0))
-		case 2:
-			at = s.Of(s.Bottom(0), s.Left(0))
-		default:
-			at = s.Of(s.Bottom(0), s.Right(0))
-		}
-		ui.Icon(corner).Style(s.FontSize(n), s.TextColor(tint), s.Position(s.Absolute), at).PassThrough(true)
+		ui.Icon(corner).Style(s.FontSize(n), s.TextColor(tint), s.Position(s.Absolute), sheetCornerPlaces[i]).PassThrough(true)
 	}
 }
 
 const continuousCornerReach = 1.528665
 
 var sheetReach = map[bool]float32{false: 1, true: continuousCornerReach}[runtime.GOOS == "darwin"]
+
+// sheetCornerPlaces and sheetCornerShapes list the corners in the same order.
+var sheetCornerPlaces = [4]s.Attr{
+	s.Of(s.Top(0), s.Left(0)), s.Of(s.Top(0), s.Right(0)), s.Of(s.Bottom(0), s.Left(0)), s.Of(s.Bottom(0), s.Right(0)),
+}
 
 var sheetCornerShapes = [4]*ui.SVG{
 	cornerShape(false, false), cornerShape(true, false), cornerShape(false, true), cornerShape(true, true),

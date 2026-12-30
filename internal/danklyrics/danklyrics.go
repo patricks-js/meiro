@@ -2,6 +2,7 @@
 package danklyrics
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"time"
@@ -40,18 +41,13 @@ type attempt struct {
 // tested without the engine's cache and rate limiter.
 type Fetcher func(ctx context.Context, request dux.Request) (*dux.Result, error)
 
-// New returns a fetcher backed by the engine's disk cache and rate limiter.
-func New(cacheDir string) Fetcher {
-	client := dux.New(dux.Options{CacheDir: cacheDir, UserAgent: userAgent})
-	return client.Lookup
-}
-
 // Source returns a lyrics source that asks the fast providers without the
-// track's length, then with it, and only then the slow provider.
+// track's length, then with it, and only then the slow provider. The engine
+// keeps a disk cache and limits its request rate.
 func Source(cacheDir string) lyrics.Source {
-	fetch := New(cacheDir)
+	client := dux.New(dux.Options{CacheDir: cacheDir, UserAgent: userAgent})
 	return func(ctx context.Context, q lyrics.Query) (lyrics.Result, error) {
-		return Lookup(ctx, fetch, q)
+		return Lookup(ctx, client.Lookup, q)
 	}
 }
 
@@ -60,50 +56,45 @@ func Source(cacheDir string) lyrics.Source {
 // comes first so a repeat listen never touches the network. The engine keys
 // some providers by length and some by artist and title, so a miss without the
 // length can still be a hit with it. KuGou is tried last because its requests
-// take about a second.
+// take about a second. Line-synced lyrics go to lyrics.Early while the lookup goes
+// on for word-synced ones.
 func Lookup(ctx context.Context, fetch Fetcher, q lyrics.Query) (lyrics.Result, error) {
 	return lookup(ctx, fetch, q, defaultPolicy)
 }
 
 func lookup(ctx context.Context, fetch Fetcher, q lyrics.Query, p policy) (lyrics.Result, error) {
-	var attempts [8]attempt
-	count := 0
-	attempts[count] = attempt{duration: 0, providers: p.fast, cacheOnly: true}
-	count++
+	attempts := []attempt{{duration: 0, providers: p.fast, cacheOnly: true}}
 	if q.Duration > 0 {
-		attempts[count] = attempt{duration: q.Duration, providers: p.fast, cacheOnly: true}
-		count++
+		attempts = append(attempts, attempt{duration: q.Duration, providers: p.fast, cacheOnly: true})
 	}
-	attempts[count] = attempt{duration: 0, providers: p.slow, cacheOnly: true}
-	count++
+	attempts = append(attempts, attempt{duration: 0, providers: p.slow, cacheOnly: true})
 	if q.Duration > 0 {
-		attempts[count] = attempt{duration: q.Duration, providers: p.slow, cacheOnly: true}
-		count++
+		attempts = append(attempts, attempt{duration: q.Duration, providers: p.slow, cacheOnly: true})
 	}
-	attempts[count] = attempt{duration: 0, providers: p.fast, timeout: p.fastTimeout}
-	count++
+	attempts = append(attempts, attempt{duration: 0, providers: p.fast, timeout: p.fastTimeout})
 	if q.Duration > 0 {
-		attempts[count] = attempt{duration: q.Duration, providers: p.fast, timeout: p.fastTimeout}
-		count++
+		// KuGou's length-keyed cache answers much faster when it has the track,
+		// so the slow tier tries the length before the broad search.
+		attempts = append(attempts,
+			attempt{duration: q.Duration, providers: p.fast, timeout: p.fastTimeout},
+			attempt{duration: q.Duration, providers: p.slow, timeout: p.slowTimeout})
 	}
-	// KuGou's length-keyed cache answers much faster when it has the track, so
-	// the slow tier tries the length before the broad search.
-	if q.Duration > 0 {
-		attempts[count] = attempt{duration: q.Duration, providers: p.slow, timeout: p.slowTimeout}
-		count++
-	}
-	attempts[count] = attempt{duration: 0, providers: p.slow, timeout: p.slowTimeout}
-	count++
+	attempts = append(attempts, attempt{duration: 0, providers: p.slow, timeout: p.slowTimeout})
 	var best lyrics.Result
 	bestRank := rankNone
 	var lastErr error
-	for _, a := range attempts[:count] {
-		attemptCtx, cancel := ctx, context.CancelFunc(func() {})
-		if a.timeout > 0 {
-			attemptCtx, cancel = context.WithTimeout(ctx, a.timeout)
+	early := false
+	for _, a := range attempts {
+		// Only words replace lines, so the lyrics on screen change at most once.
+		// Plain text waits for the end: timed lines in its place would move all
+		// of it under the reader.
+		if !early && !a.cacheOnly && bestRank == rankLine {
+			early = true
+			lyrics.Early(ctx, best)
 		}
-		got, err := fetch(attemptCtx, dux.Request{Title: q.Title, Artist: q.Artist, Album: q.Album, Duration: a.duration, Providers: a.providers, CacheOnly: a.cacheOnly})
-		cancel()
+		got, err := ask(ctx, fetch, dux.Request{Title: q.Title, Artist: q.Artist, Album: q.Album, Duration: a.duration, Providers: a.providers, CacheOnly: a.cacheOnly}, a.timeout, func(got *dux.Result) bool {
+			return !timedForAnotherRecording(got, q.Duration) && rank(convert(got)) == rankWord
+		})
 		if err != nil {
 			if ctx.Err() != nil {
 				return lyrics.Result{}, ctx.Err()
@@ -126,6 +117,50 @@ func lookup(ctx context.Context, fetch Fetcher, q lyrics.Query, p policy) (lyric
 		return lyrics.Result{}, lastErr
 	}
 	return best, nil
+}
+
+// patience is how long an attempt waits for every provider before it looks at
+// what the others found. In a sample, 43 of 49 rounds of the fast ones ended
+// within 440 ms, so the engine still picks among all of them in most.
+const patience = 500 * time.Millisecond
+
+// ask makes one attempt. The engine answers only once every provider did, or
+// with an error when the timeout comes first, but it caches what each one found
+// at once. So when a provider hangs, the cache has the answers of the others.
+func ask(ctx context.Context, fetch Fetcher, request dux.Request, timeout time.Duration, enough func(*dux.Result) bool) (*dux.Result, error) {
+	if request.CacheOnly {
+		return fetch(ctx, request)
+	}
+	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	type answer struct {
+		got *dux.Result
+		err error
+	}
+	answers := make(chan answer, 1)
+	go func() {
+		got, err := fetch(attemptCtx, request)
+		answers <- answer{got, err}
+	}()
+	cached := request
+	cached.CacheOnly = true
+	look := time.NewTicker(patience)
+	defer look.Stop()
+	for {
+		select {
+		case a := <-answers:
+			if a.err != nil && attemptCtx.Err() != nil {
+				if got, err := fetch(ctx, cached); err == nil && got != nil && got.Found {
+					return got, nil
+				}
+			}
+			return a.got, a.err
+		case <-look.C:
+			if got, err := fetch(ctx, cached); err == nil && enough(got) {
+				return got, nil
+			}
+		}
+	}
 }
 
 const (
@@ -181,9 +216,12 @@ func convert(got *dux.Result) lyrics.Result {
 	return result
 }
 
+// sourceName names the provider, and who submitted the lyrics to it when the
+// provider credits them.
 func sourceName(got *dux.Result) string {
-	if got.Attribution.Name != "" {
-		return got.Attribution.Name
+	name := cmp.Or(got.Attribution.Name, string(got.Source))
+	if got.Attribution.Contributor != "" {
+		name += ", submitted by " + got.Attribution.Contributor
 	}
-	return string(got.Source)
+	return name
 }

@@ -75,10 +75,7 @@ func (a *app) lastFMConnected(k lastFMKey) {
 			m3.Button(m3.ButtonSpec{Label: "Reconnect", Kind: m3.Filled, Size: m3.Medium56, Key: "lastfm-reconnect", OnClick: a.on(a.connectLastFM)})
 		})
 	}
-	ui.Row().Style(style.Gap(16), style.Align(style.Center)).Children(func() {
-		settingLabel("Scrobble plays", "Turn off to pause scrobbling without disconnecting.").Style(style.Grow(1))
-		m3.Switch(scrobbling, "Scrobble to Last.fm")
-	})
+	settingSwitchRow("Scrobble plays", "Turn off to pause scrobbling without disconnecting.", "Scrobble to Last.fm", scrobbling)
 }
 
 func (a *app) connectLastFM() {
@@ -179,18 +176,7 @@ func (a *app) disconnectLastFM() {
 	s.outbox.Clear()
 	a.saveSettings()
 	a.touch(a.t.lastfm)
-	store := s.store
-	spawn(a, func() error {
-		if store.Path == "" {
-			return nil
-		}
-		return store.Delete(context.Background())
-	}, func(err error) {
-		if err != nil {
-			log.Printf("last.fm: removing the saved session: %v", err)
-			a.say("Disconnected, but Meiro could not delete the saved Last.fm session")
-		}
-	})
+	a.deleteSecret(s.store, "Last.fm session")
 }
 
 func (a *app) setLastFMPaused(paused bool) {
@@ -198,12 +184,5 @@ func (a *app) setLastFMPaused(paused bool) {
 		return
 	}
 	a.settings.LastFMPaused = paused
-	if !a.scrobbling() {
-		a.scrobble.listen = nil
-	}
-	a.saveSettings()
-	if !paused {
-		a.followCurrent()
-		a.flushScrobbles()
-	}
+	a.scrobblingPaused(paused)
 }

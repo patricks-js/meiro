@@ -8,8 +8,8 @@ import (
 )
 
 type SearchFilter struct {
-	Label  string `json:"label,omitempty"`
-	Params string `json:"params,omitempty"`
+	Label  string
+	Params string
 }
 
 const (
@@ -25,15 +25,15 @@ type SearchOptions struct {
 }
 
 type SearchResult struct {
-	Items             []MusicItem    `json:"items"`
-	ContinuationToken string         `json:"continuationToken,omitempty"`
-	TopResult         MusicItem      `json:"topResult,omitempty"`
-	Filters           []SearchFilter `json:"filters,omitempty"`
+	Items             []MusicItem
+	ContinuationToken string
+	TopResult         MusicItem
+	Filters           []SearchFilter
 }
 
 type SearchSuggestions struct {
-	Queries []string    `json:"queries"`
-	Items   []MusicItem `json:"items,omitempty"`
+	Queries []string
+	Items   []MusicItem
 }
 
 func (c *Client) Search(ctx context.Context, query string, options SearchOptions) (*SearchResult, error) {
@@ -78,28 +78,13 @@ func (c *Client) GetSearchSuggestions(ctx context.Context, input string) (*Searc
 func searchSuggestions(root any) []string {
 	var suggestions []string
 	seen := make(map[string]struct{})
-	var walk func(any)
-	walk = func(value any) {
-		switch node := value.(type) {
-		case []any:
-			for _, child := range node {
-				walk(child)
-			}
-		case *jsonObject:
-			if renderer, ok := node.get("searchSuggestionRenderer").(*jsonObject); ok {
-				if text := rendererText(renderer.get("suggestion")); text != "" {
-					if _, exists := seen[text]; !exists {
-						seen[text] = struct{}{}
-						suggestions = append(suggestions, text)
-					}
-				}
-			}
-			for _, member := range node.members {
-				walk(member.value)
-			}
+	for _, renderer := range findRenderers(root, "searchSuggestionRenderer") {
+		text := rendererText(renderer.get("suggestion"))
+		if _, exists := seen[text]; text != "" && !exists {
+			seen[text] = struct{}{}
+			suggestions = append(suggestions, text)
 		}
 	}
-	walk(root)
 	return suggestions
 }
 

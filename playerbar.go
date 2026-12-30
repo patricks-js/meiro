@@ -240,9 +240,6 @@ func (a *app) volumeControl(sliderWidth float32) {
 		a.hinted(func() {
 			a.muteButton()
 		}, keymap.Mute)
-		if sliderWidth <= 0 {
-			return
-		}
 		a.hinted(func() {
 			ui.Row().Style(s.Width(sliderWidth)).Children(func() {
 				a.volumeSlider(false)
@@ -283,12 +280,6 @@ func (a *app) compactVolumeControl() {
 				}
 			}
 		}
-		ui.Watch(open.Get, func(o, _ bool) {
-			if a.nowPlaying.volumePopup.Peek() != o {
-				a.nowPlaying.volumePopup.Set(o)
-				a.sync()
-			}
-		})
 		anchor.OnHover(follow(anchorIn))
 		ui.Watch(anchor.FocusVisible, func(v, _ bool) { follow(anchorFocus)(v) })
 		ui.PopoverBase(anchor, open, func(panel ui.Element) {
@@ -310,6 +301,15 @@ func speedLabel(speed float64) string {
 	return strconv.FormatFloat(speed, 'f', -1, 64) + "×"
 }
 
+// setQueuePopup opens or closes the Up next popup. Opening it asks for
+// recommendations again without waiting, as opening the Up next panel does.
+func (a *app) setQueuePopup(open bool) {
+	a.nowPlaying.queuePopup.Set(open)
+	if open {
+		a.upNext.hold.until = time.Time{}
+	}
+}
+
 func (a *app) upNextButton() {
 	sc := m3.Live()
 	anchor := m3.IconButton(m3.IconButtonSpec{
@@ -319,7 +319,7 @@ func (a *app) upNextButton() {
 		SelectedFunc: a.nowPlaying.queuePopup.Get,
 		Key:          "bar-queue",
 		OnClick: a.on(func() {
-			a.nowPlaying.queuePopup.Set(!a.nowPlaying.queuePopup.Peek())
+			a.setQueuePopup(!a.nowPlaying.queuePopup.Peek())
 			a.sync()
 		}),
 	})
@@ -358,12 +358,6 @@ func (a *app) speedButton(key string) {
 	speed := derive(func() float64 { return a.speedFor(a.current.Get()) }, a.t.settings)
 	open, choices := ui.NewSignal(false), ui.NewSignal(false)
 	ui.Watch(open.Get, func(o, _ bool) {
-		switch {
-		case o:
-			a.nowPlaying.speedMenu.Set(key)
-		case a.nowPlaying.speedMenu.Peek() == key:
-			a.nowPlaying.speedMenu.Set("")
-		}
 		if !o {
 			choices.Set(false)
 		}
@@ -387,10 +381,7 @@ func (a *app) speedButton(key string) {
 // menuRow is a row of the speed menu.
 func menuRow(key string, height float32, role ui.AccessRole) ui.Element {
 	row := ui.ButtonBase().Key(key)
-	row.Style(s.Height(height), s.PaddingX(12), s.Gap(12), s.Align(s.Center), s.Radius(m3.Medium), s.Cursor(s.CursorPointer),
-		s.Background(s.Transparent), s.FocusVisible(s.Background(s.Palette.Text.Alpha(m3.StateFocus))),
-		s.Hover(s.Background(s.Palette.Text.Alpha(m3.StateHover))),
-		s.Pressed(s.Background(s.Palette.Text.Alpha(m3.StatePress)))).Role(role)
+	row.Style(s.Height(height), s.PaddingX(12), s.Gap(12), s.Align(s.Center), s.Radius(m3.Medium), s.Cursor(s.CursorPointer), stateLayer).Role(role)
 	return row
 }
 
@@ -445,14 +436,6 @@ type bylineKey struct {
 	byline                    *youtube.TrackByline
 }
 
-func (a *app) playerByline() []youtube.BylinePart {
-	key := bylineKey{a.current.Peek().VideoID, a.current.Peek().Artist, a.current.Peek().Subtitle, a.current.Peek().Byline}
-	if key != a.bylineFor || a.bylineParts == nil {
-		a.bylineFor, a.bylineParts = key, a.current.Peek().PlayerByline()
-	}
-	return a.bylineParts
-}
-
 // lineKey is what decides the structure of the line under the title: links
 // of the artist and the album, or one plain line.
 type lineKey struct {
@@ -486,7 +469,7 @@ func (a *app) trackLine(title, subtitle m3.Role, links bool) ui.Element {
 				})).ContentTransition(ui.ContentTransition{})
 				return
 			}
-			parts := a.playerByline()
+			parts := a.current.Peek().PlayerByline()
 			closing := a.nowPlaying.closing
 			subtitle.Style(ui.RichText(func() {
 				for i, part := range parts {
@@ -538,10 +521,7 @@ func (a *app) playerBar() {
 		region(a, "the player bar contents", layout.Get, func(l barLayout) {
 			info := ui.ButtonBase().Key("player-info")
 			info.Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(14), s.Align(s.Center), s.Radius(m3.Large), s.Padding(0, 8, 0, 0),
-				s.Cursor(s.CursorPointer),
-				s.Background(s.Transparent), s.FocusVisible(s.Background(s.Palette.Text.Alpha(m3.StateFocus))),
-				s.Hover(s.Background(s.Palette.Text.Alpha(m3.StateHover))),
-				s.Pressed(s.Background(s.Palette.Text.Alpha(m3.StatePress)))).
+				s.Cursor(s.CursorPointer), stateLayer).
 				Label("Open the player")
 			info.Children(func() {
 				region(a, "the player cover", func() bool { return a.current.Get().IsVideo() }, func(video bool) {

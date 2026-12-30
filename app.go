@@ -116,6 +116,7 @@ type app struct {
 	pageLoad                       task
 	pageMore                       task
 	pageSimilar                    task
+	restOf                         *pageData // the page whose later songs pageSimilar reads
 	pages                          *lru.Cache[string, *pageData]
 	details                        *lru.Cache[string, detail]
 	carousels                      *lru.Cache[string, *m3.CarouselState]
@@ -136,8 +137,6 @@ type app struct {
 	cover                          cardCover
 	playerCover                    coverState
 	miniCover                      coverState
-	bylineFor                      bylineKey
-	bylineParts                    []youtube.BylinePart
 
 	crash          *ui.Signal[*crashState]
 	toolHelp       *ui.Signal[*toolHelpState]
@@ -147,11 +146,19 @@ type app struct {
 	privacy        privacyState
 
 	knownPlaylists knownPlaylists
+	// rated has the ratings given since the rest of a playlist was asked for,
+	// which that answer may not know.
+	rated map[string]youtube.LikeStatus
 
 	playback
 	aiFilter   aiFilterState
 	nowPlaying nowPlayingState
 	notch      notchState
+
+	home homeStore
+	// homeSettling is on for a moment after a new Home took the place of the
+	// one shown: see homeSettle.
+	homeSettling *ui.Signal[bool]
 
 	historyPath         string
 	blockedVersion      *ui.Signal[uint64] // counts blocked-artist changes, so the rows are built again
@@ -164,16 +171,16 @@ type app struct {
 	historyWriter       history.Writer
 	historyRemote       remoteHistoryState
 	statsRangeDays      int
-	stats               statsMemo
 
 	downloads downloads
+	local     localPlaylists
 
 	audioCacheMu       sync.RWMutex
 	audioCache         *audio.Cache
 	audioAuth          audioAuth
 	traces             resolveTraces
 	playerJS           *playerjs.Solver
-	visionOSBans       visionOSBans
+	anonymousBans      anonymousBans
 	nerd               *ui.Signal[bool]
 	playing            playingAudio
 	retiredAudioCaches []*audio.Cache
@@ -207,7 +214,7 @@ func newApp() *app {
 		openURL:        mygo.Shell.OpenExternal,
 		keepRunning:    mygo.Power.KeepRunning,
 		bundled:        proc.Bundled,
-		nowPlaying:     nowPlayingState{open: ui.NewSignal(false), closing: ui.NewSignal(false), tab: ui.NewSignal(tabQueue), queueOnly: ui.NewSignal(false), queuePopup: ui.NewSignal(false), miniOpen: ui.NewSignal(false), volumePopup: ui.NewSignal(false), speedMenu: ui.NewSignal(""), queueFollow: ui.NewSignal(0), queueDrops: ui.NewSignal(0), queueSelectionAnchor: -1, queueSelectionCursor: -1, queueSelection: ui.NewSet[string](), lyricsFollow: newLyricFollow(), miniLyricsFollow: newLyricFollow(), lyrics: lyricsState{explain: ui.NewSignal(false)}},
+		nowPlaying:     nowPlayingState{open: ui.NewSignal(false), closing: ui.NewSignal(false), tab: ui.NewSignal(tabQueue), queueOnly: ui.NewSignal(false), queuePopup: ui.NewSignal(false), miniOpen: ui.NewSignal(false), queueFollow: ui.NewSignal(0), queueDrops: ui.NewSignal(0), queueCursorRev: ui.NewSignal(0), queueSelectionAnchor: -1, queueSelectionCursor: -1, queueSelection: ui.NewSet[string](), lyricsFollow: newLyricFollow(), miniLyricsFollow: newLyricFollow(), lyrics: lyricsState{explain: ui.NewSignal(false)}},
 		pages:          lru.New[string, *pageData](pageCacheLimit),
 		details:        lru.New[string, detail](pageCacheLimit),
 		carousels:      lru.New[string, *m3.CarouselState](pageCacheLimit * 4),
@@ -227,6 +234,7 @@ func newApp() *app {
 	a.crash = ui.NewSignal[*crashState](nil)
 	a.page = ui.NewSignal(newPageData())
 	a.search = newSearchState()
+	a.homeSettling = ui.NewSignal(false)
 	a.detailCompact = ui.NewSignal(false)
 	a.listWidth = ui.NewSignal(float32(0))
 	a.hints = ui.NewSignal(false)
@@ -244,8 +252,9 @@ func newApp() *app {
 	a.notifications = mygo.NotificationsSupported
 	a.scrobble = newScrobbler()
 	a.playerJS = playerjs.New(playerjs.Origin)
-	a.playback = newPlayback(audio.NewURLs(resolveAudio(youtube.NewClient(youtube.Options{}), a.playerJS, &a.audioAuth, &a.traces, &a.visionOSBans)), a.settings.Volume)
+	a.playback = newPlayback(audio.NewURLs(resolveAudio(youtube.NewClient(youtube.Options{}), a.playerJS, &a.audioAuth, &a.traces, &a.anonymousBans)), a.settings.Volume)
 	a.aiFilter = newAIFilter()
+	a.traces = newResolveTraces()
 	a.cacheSongsText = strconv.Itoa(a.settings.CacheSongs)
 	a.run = func(work func()) {
 		go func() {
@@ -271,7 +280,7 @@ func newApp() *app {
 	a.account = newAccountState(func(auth *youtube.CookieAuth) *youtube.Client {
 		return youtube.NewClient(youtube.Options{CookieAuth: auth})
 	}, cookies.Sources)
-	a.thumbs = artwork.New(&http.Client{Timeout: 30 * time.Second}, a.artLoaded)
+	a.thumbs = artwork.New(&http.Client{Timeout: 30 * time.Second, Transport: youtube.Transport}, a.artLoaded)
 	a.collectInfo = report.Collect
 	return a
 }

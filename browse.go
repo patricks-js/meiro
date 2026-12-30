@@ -16,13 +16,16 @@ import (
 )
 
 const (
-	cardWidth    = 160
-	cardArt      = cardWidth
-	cardGap      = 4
-	shelfGap     = 8
-	columnWidth  = 392
-	minTopColumn = 340
-	rowHeight    = 64
+	cardWidth     = 160
+	cardArt       = cardWidth
+	cardGap       = 4
+	shelfGap      = 8
+	columnWidth   = 392
+	minTopColumn  = 340
+	speedDialTile = 160
+	speedDialRows = 2
+	speedDialGap  = 12
+	rowHeight     = 64
 )
 
 // searchPrefetchRows is how many rows before the last start loading the next
@@ -50,6 +53,15 @@ type pageRow struct {
 	// the row anew. It points into the tracks made with the rows, which
 	// nothing writes to.
 	song *youtube.MusicItem
+}
+
+// gridCard is a card of a line of the grid. The empty array of funcs, which ==
+// cannot compare, has ui.For compare what the item points to rather than the
+// pointers, so a card read again and found the same stays as it is.
+type gridCard struct {
+	item youtube.MusicItem
+	view cardView
+	_    [0]func()
 }
 
 // pageList is the page of a route without a view of its own: the rows of
@@ -83,7 +95,11 @@ func (a *app) pageList() {
 				pr.k = row.glide + "#" + strconv.Itoa(seen[row.glide])
 				seen[row.glide]++
 			}
-			pr.paged = i+1 < len(rows) && (rows[i+1].kind == rowCards || rows[i+1].kind == rowColumns)
+			pr.paged = i+1 < len(rows) && (rows[i+1].kind == rowCards || rows[i+1].kind == rowColumns || rows[i+1].kind == rowSpeedDial)
+			if row.kind == rowSpeedDial {
+				// Rebuild the shelf when a refresh changes how many tiles it holds.
+				pr.k += ":" + strconv.Itoa(len(row.items))
+			}
 			if row.kind == rowTrack {
 				live[pr.k] = i
 				pr.number = row.number()
@@ -94,6 +110,12 @@ func (a *app) pageList() {
 				pr.song = row.trackItem(queue)
 				pr.position, pr.track, pr.queue = 0, noTrack, nil
 				pr.numbered = false
+			}
+			if row.kind == rowGrid {
+				// The line follows its cards itself, so that one more on it
+				// leaves the others as they are.
+				live[pr.k] = i
+				pr.items, pr.cards, pr.queue, pr.paged = nil, nil, nil, false
 			}
 			out[i] = pr
 		}
@@ -120,14 +142,20 @@ func (a *app) pageList() {
 					return shown[i]
 				}
 				return row{track: noTrack}
-			})
+			}, func() { rows.Get() })
 		}).MoveAnimation(rowGlide).
 			Header(func(r pageRow) bool { return r.shelf == "playlist-sort-header" }).
 			RowLabel(func(r pageRow) string { return r.title }).
 			Style(s.Grow(1), s.PaddingBottom(a.clearanceFor()))
 		list.TrackScroll(p.scroll)
+		if r.id == routeHome {
+			list.IgnoreInput(a.homeSettling.Get)
+		}
 	})
 
+	if r.id == routeHome {
+		a.watchHome(p)
+	}
 	size := list.Size()
 	ui.Watch(func() float32 { return size.Get().Width }, func(w, _ float32) { a.listWidth.Set(w) })
 	if r.isDetail() {
@@ -192,7 +220,9 @@ func (a *app) pageList() {
 	}
 }
 
-func (a *app) rowView(r pageRow, playable func() []youtube.MusicItem, current func(k string) row) {
+// rowView shows a row of the page. current is the row of a key as the page has
+// it now; a binding calls follow to run again as the rows change.
+func (a *app) rowView(r pageRow, playable func() []youtube.MusicItem, current func(k string) row, follow func()) {
 	switch r.kind {
 	case rowHero:
 		a.hero()
@@ -215,8 +245,10 @@ func (a *app) rowView(r pageRow, playable func() []youtube.MusicItem, current fu
 		a.cardShelf(r.row)
 	case rowColumns:
 		a.columnShelf(r.row)
+	case rowSpeedDial:
+		a.speedDialShelf(r.row)
 	case rowGrid:
-		a.cardGrid(r.row)
+		a.cardGrid(func() row { return current(r.k) }, follow)
 	case rowTrack:
 		// The row as the page has it now: a sort moves a song's row without
 		// making it anew.
@@ -267,7 +299,13 @@ func (a *app) rowView(r pageRow, playable func() []youtube.MusicItem, current fu
 		} else {
 			a.message(m3.IconError, "Could not load this page", firstLine(r.title), "Retry", a.on(a.retry))
 		}
+	case rowSignIn:
+		a.signInMessage()
 	case rowEmpty:
+		if r.shelf == localShelf {
+			a.message(m3.IconMusicNote, r.title, r.body, "Search", a.on(func() { a.navigate(routeSearch) }))
+			return
+		}
 		a.message(m3.IconMusicNote, r.title, r.body, "Retry", a.on(a.retry))
 	}
 }
@@ -298,8 +336,6 @@ func (a *app) sectionHeading(r row, paged, first bool) {
 		}{{-1, m3.IconChevronLeft, "Earlier"}, {1, m3.IconChevronRight, "Later"}} {
 			// The button looks disabled while the shelf cannot page that way.
 			region(a, "a shelf's page button", func() bool {
-				st.X()
-				st.MaxX()
 				return st.CanPage(step.dir)
 			}, func(can bool) {
 				m3.IconButton(m3.IconButtonSpec{
@@ -318,9 +354,7 @@ func (a *app) sectionHeading(r row, paged, first bool) {
 func (a *app) shelfItems(st *m3.CarouselState, count int, width func() float32, item func(i int)) {
 	const gap = shelfGap
 	rng := ui.NewMemo(func() [2]int {
-		st.X()
-		st.Width()
-		first, last := st.VisibleRange(count, width(), gap, pageGutter-8, 1)
+		first, last := st.VisibleRange(count, width(), gap, pageGutter-8)
 		return [2]int{first, last}
 	})
 	indexes := ui.NewMemoFunc(func() []int {
@@ -347,7 +381,25 @@ func (a *app) cardShelf(r row) {
 	ui.Column().Children(func() {
 		m3.Carousel(st, r.shelf, shelfGap, pageGutter-8, func() {
 			a.shelfItems(st, len(r.items), func() float32 { return cardWidth }, func(i int) {
-				a.card(r.items[i], r.cards[i], r.queue)
+				a.card(r.items[i], r.cards[i], func() []youtube.MusicItem { return r.queue })
+			})
+		})
+	})
+}
+
+func (a *app) speedDialShelf(r row) {
+	st := a.carousel(r.shelf)
+	groups := (len(r.items) + speedDialRows - 1) / speedDialRows
+	ui.Column().Children(func() {
+		m3.Carousel(st, r.shelf, speedDialGap, pageGutter-8, func() {
+			a.shelfItems(st, groups, func() float32 { return speedDialTile }, func(g int) {
+				start := g * speedDialRows
+				end := min(start+speedDialRows, len(r.items))
+				ui.Column().Key(start).Style(s.Width(speedDialTile), s.Gap(speedDialGap), s.NoShrink(true)).Children(func() {
+					for i := start; i < end; i++ {
+						a.speedDialCard(r.items[i], r.cards[i], r.queue)
+					}
+				})
 			})
 		})
 	})
@@ -380,7 +432,7 @@ func gridGap(width float32, columns int) float32 {
 	return max(cardGap, (gridInner(width)-float32(columns)*cardWidth)/float32(columns-1))
 }
 
-func (a *app) cardGrid(r row) {
+func (a *app) cardGrid(line func() row, follow func()) {
 	gap := func() float32 {
 		width := a.listWidth.Get()
 		if width <= 0 {
@@ -389,9 +441,17 @@ func (a *app) cardGrid(r row) {
 		return gridGap(width, gridColumnCount(width))
 	}
 	ui.Row().Style(s.Gap(gap), s.Align(s.Start), s.Padding(0, pageGutter-8, cardGap)).Children(func() {
-		for i, item := range r.items {
-			a.card(item, r.cards[i], r.queue)
-		}
+		ui.For(func() []gridCard {
+			follow()
+			r := line()
+			cards := make([]gridCard, len(r.items))
+			for i, item := range r.items {
+				cards[i] = gridCard{item: item, view: r.cards[i]}
+			}
+			return cards
+		}, func(c gridCard) string { return c.view.key }, func(c gridCard) {
+			a.card(c.item, c.view, func() []youtube.MusicItem { return line().queue })
+		})
 	})
 }
 
@@ -513,7 +573,7 @@ func (a *app) art(url string, pixels int, size, radius float32, overlays ...func
 		box.Style(s.Width(size), s.Height(size))
 	}
 	box.Children(func() {
-		a.artFace(bmp, size, radius)
+		a.artFace(bmp.Get, size, radius)
 		for _, overlay := range overlays {
 			overlay()
 		}
@@ -521,14 +581,14 @@ func (a *app) art(url string, pixels int, size, radius float32, overlays ...func
 	return box
 }
 
-func (a *app) artFace(bmp *ui.Memo[*ui.Bitmap], size, radius float32) {
+func (a *app) artFace(bmp func() *ui.Bitmap, size, radius float32) {
 	sc := m3.Live()
-	ui.Show(func() bool { return bmp.Get() == nil }, func() {
+	ui.Show(func() bool { return bmp() == nil }, func() {
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 			ui.Icon(m3.IconMusicNote).Style(s.FontSize(max(size*0.4, 18)), s.TextColor(m3.Alpha(sc.OnSurfaceVariant, 0.6)))
 		})
 	}, func() {
-		ui.Image(artSource(bmp)).Fit(ui.Cover).Key("art").Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(radius)).ContentTransition(ui.ContentTransition{})
+		ui.Image(func() ui.ImageSource { return bmp() }).Fit(ui.Cover).Key("art").Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(radius)).ContentTransition(ui.ContentTransition{})
 	})
 }
 
@@ -608,13 +668,7 @@ func (a *app) playerArtworkFollowing(follows bool, st *coverState, url func() st
 		return st.art
 	}
 	box.Children(func() {
-		ui.Show(func() bool { return current() == nil }, func() {
-			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Icon(m3.IconMusicNote).Style(s.FontSize(max(size*0.4, 18)), s.TextColor(m3.Alpha(sc.OnSurfaceVariant, 0.6)))
-			})
-		}, func() {
-			ui.Image(func() ui.ImageSource { return current() }).Fit(ui.Cover).Key("art").Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(radius)).ContentTransition(ui.ContentTransition{})
-		})
+		a.artFace(current, size, radius)
 		for _, overlay := range overlays {
 			overlay()
 		}
@@ -656,7 +710,7 @@ func (a *app) artPixels(pixels int, size float32) int {
 	return pixels
 }
 
-func (a *app) card(item youtube.MusicItem, view cardView, queue []youtube.MusicItem) {
+func (a *app) card(item youtube.MusicItem, view cardView, queue func() []youtube.MusicItem) {
 	sc := m3.Live()
 	kind := view.kind
 	key := view.key
@@ -678,16 +732,11 @@ func (a *app) card(item youtube.MusicItem, view cardView, queue []youtube.MusicI
 			return
 		}
 		a.rememberCover(key, item)
-		a.activate(item, queue)
+		a.activate(item, queue())
 	}))
 	if hasMenu {
-		card.OnPointer(func(ev ui.PointerEvent) {
-			if ev.Kind == ui.PointerPress && ev.Button == 1 {
-				a.menu.show(view.menu, true, ev.X, ev.Y)
-				a.sync()
-			}
-		})
-		card.OnShortcut(ui.Shift, ui.KeyF10, a.on(func() { a.menu.show(view.menu, false, 0, 0) }))
+		card.OnPointer(a.menuPointer(card, view.menu))
+		a.menuShortcut(card, view.menu)
 	}
 	card.Children(func() {
 		radius := artRadius(item, m3.ExtraLarge)
@@ -723,7 +772,7 @@ func (a *app) card(item youtube.MusicItem, view cardView, queue []youtube.MusicI
 			}
 			if kind == youtube.TargetTrack || kind == youtube.TargetAlbum || kind == youtube.TargetPlaylist || kind == youtube.TargetArtist {
 				m3.FAB(m3.FABSpec{
-					Icon: m3.IconPlay, Size: m3.FABSmall, Tone: m3.FABPrimary, Radius: 16, Key: "play",
+					Icon: m3.IconPlay, Radius: 16, Key: "play",
 					OnClick: a.on(func() { a.playCollection(item, key, kind == youtube.TargetArtist) }),
 				}).
 					Label(view.playLabel).
@@ -748,8 +797,100 @@ func (a *app) card(item youtube.MusicItem, view cardView, queue []youtube.MusicI
 		})
 		if hasMenu {
 			ui.Show(menuOpen, func() {
-				pointer, has := a.menu.pointerAnchor(view.menu)
-				a.cardMenu(a.menu.anchor(menuButton, pointer, has), view.menu, item, queue)
+				a.cardMenu(a.menu.anchor(view.menu, menuButton), view.menu, item, queue())
+			})
+		}
+	})
+}
+
+func (a *app) speedDialCard(item youtube.MusicItem, view cardView, queue []youtube.MusicItem) {
+	sc := m3.Live()
+	kind := view.kind
+	key := view.key
+	// Every Speed dial tile is a square squircle with full-bleed artwork and
+	// the title overlaid on top, matching Meiro's Expressive card language.
+	radius := float32(m3.ExtraLarge)
+	tile := ui.ButtonBase().Key(key)
+	hov := ui.NewSignal(false)
+	tile.OnHover(func(in bool) { hov.Set(in) })
+	opening := ui.NewMemo(func() bool { a.current.Get(); a.engine.Get(); a.pageRev(); return a.isOpening(key) })
+	menuOpen := a.menuOpen(view.menu)
+	shown := func() bool { return hov.Get() || tile.FocusWithin() }
+	hasMenu := kind != youtube.TargetNone
+	tile.Style(s.Width(speedDialTile), s.Height(speedDialTile), s.NoShrink(true), s.Radius(radius), s.Overflow(s.Clip), s.Cursor(s.CursorPointer)).Label(item.Title)
+	var menuButton ui.Element
+	tile.OnClick(a.on(func() {
+		a.rememberCover(key, item)
+		a.activate(item, queue)
+	}))
+	if hasMenu {
+		tile.OnPointer(a.menuPointer(tile, view.menu))
+		a.menuShortcut(tile, view.menu)
+	}
+	tile.Children(func() {
+		art := a.art(item.Thumbnail, 320, speedDialTile, radius, func() {
+			// Bottom scrim keeps the overlaid title readable over any artwork.
+			ui.Box().Style(s.Width(speedDialTile), s.Height(speedDialTile), s.Radius(radius), s.Attach(s.AnchorTopLeft, s.AnchorTopLeft),
+				s.Dynamic(func() s.Attr {
+					return ui.GradientFill(ui.LinearGradient{From: s.Transparent, To: sc.Scrim().Alpha(0.82), Angle: 180, Start: 0.35, End: 1})
+				}))
+			ui.Box().Style(s.Width(speedDialTile), s.Height(speedDialTile), s.Radius(radius), s.Attach(s.AnchorTopLeft, s.AnchorTopLeft),
+				s.Background(func() s.Color {
+					if hov.Get() || tile.FocusVisible() {
+						return sc.Scrim().Alpha(0.24)
+					}
+					return s.Transparent
+				}))
+			ui.Box().Style(s.Width(speedDialTile), s.Attach(s.AnchorBottomLeft, s.AnchorBottomLeft), s.Padding(0, 14, 14, 14)).Children(func() {
+				m3.EmphasizedText(m3.TitleSmall, item.Title).Style(s.Width(speedDialTile-28), s.MaxLines(2), s.TextColor(s.RGB(255, 255, 255)))
+			})
+			if item.IsVideo() {
+				ui.Show(func() bool { return !shown() }, func() {
+					m3.VideoBadge(speedDialTile)
+				})
+			}
+			ui.Show(opening, func() {
+				ui.Box().Style(s.Width(40), s.Height(40), s.Radius(m3.Full), s.Align(s.Center), s.Justify(s.Center), s.Background(sc.PrimaryContainer), s.Attach(
+					s.AnchorCenter, s.AnchorCenter)).Children(func() {
+					m3.LoadingIndicatorLive(28, sc.OnPrimaryContainer)
+				})
+			})
+			if hasMenu {
+				menuButton = m3.IconButton(m3.IconButtonSpec{
+					Icon: m3.IconMore, Label: view.menuLabel, Key: view.menu,
+					Container: m3.Alpha(sc.SurfaceContainerHighest, 0.85),
+					OnClick:   a.on(func() { a.menu.show(view.menu, false, 0, 0) }),
+				}).Style(s.Attach(s.AnchorTopRight, s.AnchorTopRight), s.Top(2), s.Right(2),
+					s.Opacity(func() float32 {
+						if shown() || menuOpen.Get() {
+							return 1
+						}
+						return 0
+					})).
+					PassThrough(func() bool { return !shown() && !menuOpen.Get() }).Hidden(opening)
+			}
+			if kind == youtube.TargetTrack || kind == youtube.TargetAlbum || kind == youtube.TargetPlaylist || kind == youtube.TargetArtist {
+				m3.FAB(m3.FABSpec{
+					Icon: m3.IconPlay, Radius: 16, Key: "play",
+					OnClick: a.on(func() { a.playCollection(item, key, kind == youtube.TargetArtist) }),
+				}).
+					Label(view.playLabel).
+					Style(s.Attach(s.AnchorTopLeft, s.AnchorTopLeft), s.Top(6), s.Left(6),
+						s.Opacity(func() float32 {
+							if shown() {
+								return 1
+							}
+							return 0
+						})).
+					PassThrough(func() bool { return !shown() }).Hidden(opening)
+			}
+		})
+		if item.Target().Opens() {
+			art.Style(ui.Animate(&ui.Transition{Animation: ui.Snappy, Match: coverMatch{card: key}, Position: true, Size: true, Colors: true, Shadow: true, Fly: true}))
+		}
+		if hasMenu {
+			ui.Show(menuOpen, func() {
+				a.cardMenu(a.menu.anchor(view.menu, menuButton), view.menu, item, queue)
 			})
 		}
 	})

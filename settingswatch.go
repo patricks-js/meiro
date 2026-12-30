@@ -182,12 +182,12 @@ func (a *app) applyReloadedSettings(previous settings.Settings) {
 		if a.volume > 0 {
 			a.muted.Set(a.volume)
 		}
-		a.player.SetVolume(playbackVolume(a.volume, a.loudness, a.loudnessOK.Peek() && s.NormalizeLoudness, s.LogVolume))
+		a.pushVolume()
 	}
 	if s.NormalizeLoudness != previous.NormalizeLoudness {
 		a.applyLoudness()
 		if s.NormalizeLoudness && a.current.Peek().VideoID != "" {
-			a.fetchLoudness(a.current.Peek(), &a.loudnessLoad)
+			a.fetchCurrentLoudness()
 		}
 	}
 	if s.EQOn != previous.EQOn || !slices.Equal(s.EQBands, previous.EQBands) {
@@ -218,9 +218,8 @@ func (a *app) applyReloadedSettings(previous settings.Settings) {
 	if s.CacheSongs != previous.CacheSongs {
 		a.cacheSongsText = strconv.Itoa(s.CacheSongs)
 		a.touch(a.t.cache)
-		if cache := a.currentAudioCache(); cache != nil {
-			a.run(func() { cache.SetLimit(s.CacheSongs) })
-		}
+		cache, limit := a.currentAudioCache(), s.CacheSongs
+		a.run(func() { cache.SetLimit(limit) })
 	}
 	switch {
 	case !slices.Equal(s.BlockedArtists, previous.BlockedArtists):

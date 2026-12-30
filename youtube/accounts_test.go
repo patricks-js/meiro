@@ -54,7 +54,7 @@ func TestAccountChannelsReadIdentityTokensAndDeduplicate(t *testing.T) {
 				continue
 			}
 			seen[identity] = true
-			want = append(want, AccountChannel{AccountIndex: expectedIndex, Name: name, ChannelID: pageID, Disabled: expectedIndex < 0, HasChannel: true})
+			want = append(want, AccountChannel{AccountIndex: expectedIndex, Name: name, ChannelID: pageID, Disabled: expectedIndex < 0})
 		}
 		page := fmt.Sprintf(`{"contents":[%s]}`, strings.Join(accounts, ","))
 		got := extractAccountChannels(decodeResponse([]byte(page)), defaultIndex)
@@ -112,25 +112,6 @@ func TestSignInAccountsUseTheWebSwitcher(t *testing.T) {
 			if item.Name != wantName[i] || item.Email != wantEmail[i] || item.AccountIndex != wantIndexes[i] || item.Disabled {
 				t.Fatalf("item %d = %+v, want %q %q %d", i, item, wantName[i], wantEmail[i], wantIndexes[i])
 			}
-		}
-	})
-}
-
-func TestGetAccountsUsesTheClientAccountIndex(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		index := rapid.IntRange(0, 5).Draw(t, "index")
-		suffix := rapid.StringMatching(`[A-Za-z0-9]{1,5}`).Draw(t, "suffix")
-		pageID := "UC" + suffix
-		body := fmt.Sprintf(`{"contents":[{"accountItemRenderer":{"accountName":{"simpleText":"Primary"},"hasChannel":true}},{"accountItemRenderer":{"accountName":{"simpleText":"Brand"},"hasChannel":true,"serviceEndpoint":{"selectActiveIdentityEndpoint":{"supportedTokens":[{"pageIdToken":{"pageId":%q}}]}}}}]}`, pageID)
-		auth, _ := NewCookieAuth("SAPISID=test", CookieOptions{AccountIndex: index})
-		var header, path string
-		client := NewClient(Options{CookieAuth: auth, HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			header, path = r.Header.Get("X-Goog-AuthUser"), r.URL.Path
-			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
-		})}})
-		accounts, err := client.GetAccounts(context.Background())
-		if err != nil || header != strconv.Itoa(index) || path != "/youtubei/v1/account/accounts_list" || len(accounts.Items) != 2 || accounts.Items[0].AccountIndex != index || accounts.Items[1].AccountIndex != index || accounts.Items[0].ChannelID != "" || accounts.Items[1].ChannelID != pageID || accounts.Items[0].Disabled || accounts.Items[1].Disabled {
-			t.Fatalf("accounts=%+v err=%v header=%q path=%q", accounts, err, header, path)
 		}
 	})
 }

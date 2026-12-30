@@ -32,9 +32,9 @@ var panelTabs = [...]struct {
 }{{tabQueue, "Up next"}, {tabLyrics, "Lyrics"}, {tabRelated, "Related"}}
 
 type nowPlayingState struct {
-	// open, closing, queueOnly, tab, miniOpen, volumePopup and speedMenu are
-	// the panel's state: signals that the main thread writes, which what
-	// shows the panel follows.
+	// open, closing, queueOnly, tab, miniOpen and queuePopup are the panel's
+	// state: signals that the main thread writes, which what shows the panel
+	// follows.
 	open          *ui.Signal[bool]
 	closing       *ui.Signal[bool]
 	navigateTo    youtube.BylinePart
@@ -56,7 +56,6 @@ type nowPlayingState struct {
 	// queueDrops counts the drops of dragged rows, which make the rows anew.
 	queueDrops       *ui.Signal[int]
 	cover            coverState
-	volumePopup      *ui.Signal[bool]
 	queuePopup       *ui.Signal[bool]
 	lyrics           lyricsState
 	lyricsFollow     lyricFollow
@@ -65,9 +64,8 @@ type nowPlayingState struct {
 	related          relatedState
 	// lift is how far the panel is below its place: it rises as it opens
 	// and sinks as it closes.
-	lift      *ui.Animated
-	miniOpen  *ui.Signal[bool]
-	speedMenu *ui.Signal[string]
+	lift     *ui.Animated
+	miniOpen *ui.Signal[bool]
 }
 
 type relatedState struct {
@@ -116,6 +114,7 @@ func (a *app) loadPanel() {
 	case tabRelated:
 		a.loadRelated()
 	case tabQueue:
+		a.upNext.hold.until = time.Time{}
 	}
 }
 
@@ -205,7 +204,7 @@ func (a *app) nowPlayingView() {
 	case np.playerShown:
 		from = target
 	}
-	np.lift = m3.Rise(from, target, true, m3.SpatialDefault)
+	np.lift = m3.Rise(from, target, m3.SpatialDefault)
 	np.playerShown = true
 	lift := np.lift
 	if np.closing.Peek() {
@@ -486,10 +485,7 @@ func (a *app) nowPlayingTabs(compact bool) {
 			if !compact {
 				button.Style(s.Background(s.Transparent), s.Dynamic(func() s.Attr {
 					container, content := colors()
-					return s.Of(s.Background(m3.StateFill(container, content, false, false, button.FocusVisible())),
-						s.Hover(s.Background(m3.StateFill(container, content, true, false, false))),
-						s.Pressed(s.Background(m3.StateFill(container, content, false, true, false))),
-						s.FocusVisible(s.Background(m3.StateFill(container, content, false, false, true))))
+					return stateFills(button, container, content)
 				}))
 				button.Children(text)
 				continue
@@ -544,20 +540,6 @@ type queueCountKey struct{ videoID, id string }
 type queueRows struct {
 	keys []string
 	row  map[string]int
-	refs []queueRef
-}
-
-// items are the items of a queue list. The lists share them until the queue
-// changes: MyGo 1.0.0-beta.14 holds on to a list whose rows can be dragged
-// after it is gone (egoist/mygo#4133), and so to its items.
-func (r *queueRows) items(drops int) []queueRef {
-	if len(r.refs) != len(r.keys) || len(r.refs) > 0 && r.refs[0].drops != drops {
-		r.refs = make([]queueRef, len(r.keys))
-		for i, key := range r.keys {
-			r.refs[i] = queueRef{key, drops}
-		}
-	}
-	return r.refs
 }
 
 // rowKeys are the rows of the queue as it stands. A song queued twice is told
@@ -633,14 +615,7 @@ func (a *app) queueView(compact, fade bool) {
 					m3.Text(m3.BodySmall, "Add similar music when this queue ends.").Style(s.TextColor(sc.OnSurfaceVariant), s.SingleLine(true))
 				}
 			})
-			on := ui.NewSignal(a.settings.AutoPlay)
-			ui.Watch(a.t.settings.Get, func(_, _ uint64) { on.Set(a.settings.AutoPlay) })
-			ui.Watch(on.Get, func(v, _ bool) {
-				if v != a.settings.AutoPlay {
-					a.setAutoPlay(v)
-					a.sync()
-				}
-			})
+			on := settingSignal(a, func() bool { return a.settings.AutoPlay }, a.setAutoPlay)
 			switchControl := m3.Switch
 			if compact {
 				switchControl = m3.MiniSwitch
@@ -687,7 +662,12 @@ func (a *app) queueList(compact, fade bool) {
 	// which they follow as they glide, not by being made again.
 	refs := ui.NewMemoFunc(func() []queueRef {
 		q.st.Get()
-		return q.rowKeys().items(np.queueDrops.Get())
+		keys, drops := q.rowKeys().keys, np.queueDrops.Get()
+		refs := make([]queueRef, len(keys))
+		for i, key := range keys {
+			refs[i] = queueRef{key, drops}
+		}
+		return refs
 	}, func(x, y []queueRef) bool { return slices.Equal(x, y) })
 	cursor := ui.NewSignal("")
 	listBottomPadding := float32(16)
@@ -803,18 +783,11 @@ func (a *app) queueList(compact, fade bool) {
 			a.menu.show(songKey(q.at(index), songOptions{list: "queue", position: index}), false, 0, 0)
 		}
 	}))
-	// last is per list: the mini player and the main window each have one.
-	var last followKey
-	follow := func() {
-		key := followKey{a.current.Peek().VideoID, np.queueFollow.Peek()}
-		if last != key {
-			last = key
-			list.ScrollTo(q.rowOf(q.index()), s.Start)
-		}
-	}
+	// Each list scrolls on its own: the mini player and the main window each
+	// have one.
 	ui.Watch(func() followKey {
 		return followKey{a.current.Get().VideoID, np.queueFollow.Get()}
-	}, func(_, _ followKey) { follow() })
+	}, func(_, _ followKey) { list.ScrollTo(q.rowOf(q.index()), s.Start) })
 }
 
 // followKey is what makes a queue list scroll to the song playing: another
@@ -949,14 +922,5 @@ func (a *app) detailsShow(details *youtube.EpisodeDetails) {
 // setCursor moves the queue's cursor to row, and tells the rows that show it.
 func (np *nowPlayingState) setCursor(row int) {
 	np.queueSelectionCursor = row
-	np.cursorMoved().Set(np.cursorMoved().Peek() + 1)
-}
-
-// cursorMoved is the count of moves of the queue's cursor; read it in a
-// binding to follow queueSelectionCursor.
-func (np *nowPlayingState) cursorMoved() *ui.Signal[int] {
-	if np.queueCursorRev == nil {
-		np.queueCursorRev = ui.NewSignal(0)
-	}
-	return np.queueCursorRev
+	np.queueCursorRev.Set(np.queueCursorRev.Peek() + 1)
 }

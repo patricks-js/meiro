@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/elianiva/meiro/internal/proc"
+	"github.com/elianiva/meiro/internal/ytdlp"
 )
 
 var ErrNoBrowser = errors.New("no Chrome, Edge, Brave, Helium, Vivaldi, Chromium, Firefox or Zen browser was found")
@@ -44,7 +45,6 @@ const (
 
 type WindowOptions struct {
 	Executable string
-	URL        string
 	Poll       time.Duration
 	Settle     time.Duration
 
@@ -55,9 +55,6 @@ type WindowOptions struct {
 }
 
 func SignInWindow(ctx context.Context, options WindowOptions) (string, error) {
-	if options.URL == "" {
-		options.URL = signInURL
-	}
 	if options.Poll == 0 {
 		options.Poll = time.Second
 	}
@@ -83,9 +80,6 @@ func SignInWindow(ctx context.Context, options WindowOptions) (string, error) {
 		return "", ErrNoBrowser
 	}
 	if b.family == firefoxFamily && read == nil {
-		if _, err := proc.Tool("yt-dlp"); err != nil {
-			return "", errFirefoxNeedsYtDlp
-		}
 		read = firefoxProfileCookie
 	}
 	profile, err := b.privateProfile()
@@ -102,7 +96,7 @@ func SignInWindow(ctx context.Context, options WindowOptions) (string, error) {
 
 	ctx, cancel := context.WithTimeout(ctx, SignInTimeout)
 	defer cancel()
-	cmd := hostCommand(ctx, b.path, b.windowArgs(profile, options.URL)...)
+	cmd := hostCommand(ctx, b.path, b.windowArgs(profile, signInURL)...)
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("start the browser: %w", err)
 	}
@@ -136,7 +130,7 @@ func (o WindowOptions) browser(ctx context.Context, canReadFirefox bool) (candid
 }
 
 func firefoxProfileCookie(ctx context.Context, profile string) (string, error) {
-	return ytDlpCookie(ctx, "firefox:"+profile)
+	return ytdlp.BrowserCookie(ctx, "firefox:"+profile)
 }
 
 func ytDlpAvailable() bool {
@@ -371,7 +365,7 @@ func waitSignIn(ctx context.Context, read func(context.Context) (string, error),
 
 func hasSession(all []devtoolsCookie) bool {
 	for _, c := range all {
-		if c.Name == "SAPISID" && c.Value != "" && musicCookieSpecificity(c.Domain) > 0 && isRootCookiePath(c.Path) {
+		if c.Name == "SAPISID" && c.Value != "" && ytdlp.IsMusicCookie(c.Domain, c.Path) {
 			return true
 		}
 	}

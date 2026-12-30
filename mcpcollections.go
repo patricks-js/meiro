@@ -444,9 +444,6 @@ func (a *app) runMCPLibrary(op *mcpLibraryOp) mcpLibraryResult {
 
 // mcpPlaylistMissing returns the wanted videos that the page does not hold.
 func mcpPlaylistMissing(page *youtube.BrowseResult, wanted []string) []string {
-	if len(wanted) == 0 {
-		return nil
-	}
 	present := make(map[string]bool, len(page.Items))
 	for _, item := range page.Items {
 		present[item.VideoID] = true
@@ -494,6 +491,7 @@ func (a *app) invalidateMCPLibraryWrite() {
 	a.pages.Clear()
 	a.knownPlaylists = knownPlaylists{}
 	a.dismissAddToPlaylist()
+	a.refreshPage()
 }
 
 func (a *app) finishMCPLibrary(op *mcpLibraryOp, result mcpLibraryResult) {
@@ -651,21 +649,17 @@ func (state *mcpLibraryState) deliverScan(op *mcpLibraryOp, page *youtube.Browse
 	if op.scanGeneration != state.scanGeneration {
 		return nil, errMCPLibraryCursor
 	}
-	if op.input.Cursor == nil && len(state.cursors) >= mcpCursorLimit {
+	if op.input.Cursor != nil {
+		delete(state.cursors, *op.input.Cursor)
+	} else if len(state.cursors) >= mcpCursorLimit {
 		return nil, errors.New("too many active cursors. Finish a scan or wait for a cursor to expire")
 	}
 	if page != nil {
 		if scan.pages == 100 || scan.rows+len(page.Items) > 5000 {
-			if op.input.Cursor != nil {
-				delete(state.cursors, *op.input.Cursor)
-			}
 			return nil, errMCPLibraryScanLimit
 		}
 		scan.addPage(page)
 		if scan.overflow {
-			if op.input.Cursor != nil {
-				delete(state.cursors, *op.input.Cursor)
-			}
 			return nil, errMCPLibraryScanLimit
 		}
 	}
@@ -677,9 +671,6 @@ func (state *mcpLibraryState) deliverScan(op *mcpLibraryOp, page *youtube.Browse
 	if scan.tool == "collection_tracks" {
 		_, kind := normalizeMCPLibraryID(scan.id)
 		reply["collection_id"], reply["title"], reply["kind"] = scan.id, scan.title, kind
-	}
-	if op.input.Cursor != nil {
-		delete(state.cursors, *op.input.Cursor)
 	}
 	if more {
 		var entropy [16]byte

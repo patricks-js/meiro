@@ -29,7 +29,7 @@ func (a *app) listenBrainzCard() {
 		region(a, "the ListenBrainz settings", func() listenBrainzKey {
 			a.t.listenbrainz.Get()
 			a.t.settings.Get()
-			return listenBrainzKey{lb.connect.busy(), lb.reconnect, a.settings.ListenBrainzUser, a.listenBrainzServer(), lb.outbox.Len()}
+			return listenBrainzKey{lb.connect.busy(), lb.reconnect, a.settings.ListenBrainzUser, listenbrainz.ServerName(a.settings.ListenBrainzURL), lb.outbox.Len()}
 		}, func(k listenBrainzKey) {
 			ui.Column().Style(style.Gap(22)).Children(func() {
 				if k.user != "" {
@@ -113,14 +113,8 @@ func (a *app) listenBrainzConnected(k listenBrainzKey) {
 		a.listenBrainzTokenField()
 		a.listenBrainzConnectButton(k, "Reconnect")
 	}
-	ui.Row().Style(style.Gap(16), style.Align(style.Center)).Children(func() {
-		settingLabel("Scrobble plays", "Turn off to pause scrobbling without disconnecting.").Style(style.Grow(1))
-		m3.Switch(scrobbling, "Scrobble to ListenBrainz")
-	})
+	settingSwitchRow("Scrobble plays", "Turn off to pause scrobbling without disconnecting.", "Scrobble to ListenBrainz", scrobbling)
 }
-
-// listenBrainzServer names the server plays go to.
-func (a *app) listenBrainzServer() string { return listenbrainz.ServerName(a.settings.ListenBrainzURL) }
 
 func (a *app) connectListenBrainz() {
 	lb := &a.scrobble.lb
@@ -214,18 +208,7 @@ func (a *app) disconnectListenBrainz() {
 	lb.outbox.Clear()
 	a.saveSettings()
 	a.touch(a.t.listenbrainz)
-	store := lb.store
-	spawn(a, func() error {
-		if store.Path == "" {
-			return nil
-		}
-		return store.Delete(context.Background())
-	}, func(err error) {
-		if err != nil {
-			log.Printf("listenbrainz: removing the saved token: %v", err)
-			a.say("Disconnected, but Meiro could not delete the saved ListenBrainz token")
-		}
-	})
+	a.deleteSecret(lb.store, "ListenBrainz token")
 }
 
 func (a *app) setListenBrainzPaused(paused bool) {
@@ -233,14 +216,7 @@ func (a *app) setListenBrainzPaused(paused bool) {
 		return
 	}
 	a.settings.ListenBrainzPaused = paused
-	if !a.scrobbling() {
-		a.scrobble.listen = nil
-	}
-	a.saveSettings()
-	if !paused {
-		a.followCurrent()
-		a.flushScrobbles()
-	}
+	a.scrobblingPaused(paused)
 }
 
 func (a *app) sendListenBrainzNowPlaying(track lastfm.Track) {
@@ -249,9 +225,7 @@ func (a *app) sendListenBrainzNowPlaying(track lastfm.Track) {
 		return
 	}
 	client, token := a.listenBrainzClient(), lb.token
-	spawn(a, func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), scrobbleCallTimeout)
-		defer cancel()
+	spawnTimeout(a, scrobbleCallTimeout, func(ctx context.Context) error {
 		return client.PlayingNow(ctx, token, track)
 	}, func(err error) {
 		if err != nil {
@@ -303,16 +277,7 @@ func (a *app) loadListenBrainzToken() {
 	if a.settings.ListenBrainzUser == "" || lb.token != "" || lb.load.busy() || lb.store.Path == "" {
 		return
 	}
-	store := lb.store
-	startTask(a, &lb.load, noTimeout, func(ctx context.Context) (string, error) {
-		return store.Load(ctx)
-	}, func(token string, err error) {
-		if err != nil {
-			log.Printf("listenbrainz: reading the saved token: %v", err)
-			lb.reconnect = true
-			a.touch(a.t.listenbrainz)
-			return
-		}
+	a.loadSecret(&lb.load, lb.store, &lb.reconnect, a.t.listenbrainz, "listenbrainz: reading the saved token", func(token string) {
 		lb.token = token
 		a.flushListenBrainz()
 	})
