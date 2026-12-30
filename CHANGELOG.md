@@ -6,11 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Added
-
-- **The mouse wheel adjusts the volume.** Scrolling over the volume slider or mute button in the player bar, now playing view, or mini player raises or lowers the volume in 5% steps.
-- **Up next opens as a compact popup from the player bar.** Clicking the Up next button shows the queue in a compact floating island above the bar without leaving the current page; clicking the track info or expand button still opens the full player.
-
 ## [0.9.11] - 2026-12-29
 
 ### Added
@@ -160,6 +155,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **The mouse wheel adjusts the volume.** Scrolling over the volume slider or mute button in the player bar, now playing view, or mini player raises or lowers the volume in 5% steps.
+- **Up next opens as a compact popup from the player bar.** Clicking the Up next button shows the queue in a compact floating island above the bar without leaving the current page; clicking the track info or expand button still opens the full player.
 - **Like and dislike from the mini player.** When you are signed in, the mini player shows the heart and thumbs down beside the song, as Now Playing does.
 - **Mini player from the Linux tray.** Click the tray icon to open the same mini player as on macOS and Windows, or choose Mini player from the tray menu on panels where a click opens the menu. Linux trays do not say where their icon is, so your desktop places the window.
 - **Manage your library with AI control.** With AI control on, signed-in users can let local AI clients read library playlists and saved albums, create private playlists, add tracks to private playlists you own, and save collections.
